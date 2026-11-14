@@ -65,6 +65,9 @@ _cmake_routines_add_fail_case(toolchain_runtime_rpath_invalid_stdlib
   "STDLIB must be libstdc\\+\\+ or libc\\+\\+")
 _cmake_routines_add_case(warning_suppression_helpers)
 _cmake_routines_add_case(generate_build_info_python_path)
+_cmake_routines_add_case(generate_build_info_optimization)
+_cmake_routines_add_case(generate_build_info_script_optimization)
+_cmake_routines_add_case(generate_build_info_python_applied)
 
 # --- MsvcVcvarsConfig pure helpers ---
 _cmake_routines_add_case(msvc_vcvars_helpers)

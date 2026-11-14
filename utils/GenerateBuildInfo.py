@@ -624,6 +624,7 @@ def build_report(
         # -----------------------------------------------------------------
         "optimization": {
             "level": context.get("opt_level", ""),
+            "applied": context.get("opt_applied", {}),
             "lto_enabled": context.get("lto_enabled", ""),
             "pgo_enabled": context.get("pgo_enabled", ""),
             "pgo_mode": context.get("pgo_mode", ""),
@@ -952,6 +953,16 @@ def write_txt(report: Dict[str, Any], outfile: str) -> None:
     sep("OPTIMIZATION")
     opt = report.get("optimization", {})
     row("Level", opt.get("level"))
+    applied = opt.get("applied") or {}
+    built = (report.get("cmake", {}).get("build_type") or "").strip()
+    if built:
+        # a multi-config report of one binary: the configuration it was built in
+        only = {
+            k: v for k, v in applied.items() if k == built or k.startswith(built + " (")
+        }
+        applied = only or applied
+    for config, flag in applied.items():
+        row(f"Applied Level ({config})", flag or "(none, compiler default)")
     row("LTO", opt.get("lto_enabled"))
     row("PGO", opt.get("pgo_enabled"))
     if str(opt.get("pgo_enabled", "")).upper() == "ON":
@@ -1135,6 +1146,12 @@ def main() -> int:
         default="",
         help="Project source directory (used for git queries).",
     )
+    parser.add_argument(
+        "--build-type",
+        default="",
+        help="Configuration of the binary (multi-config generators); the "
+        "optimization level of that configuration only is printed.",
+    )
     args = parser.parse_args()
 
     # Load context
@@ -1149,6 +1166,8 @@ def main() -> int:
     with open(ctx_path, encoding="utf-8") as f:
         context: Dict[str, Any] = json.load(f)
     context["_context_file"] = str(ctx_path)
+    if args.build_type:
+        context["build_type"] = args.build_type
 
     eff_source = args.source_dir or context.get("source_dir", "")
     eff_binary = args.target_binary or context.get("target_binary_path", "")

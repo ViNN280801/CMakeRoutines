@@ -214,6 +214,17 @@ function(expect_no_source_compile_option target source_pattern regex)
   endforeach()
 endfunction()
 
+# The optimization flag the compiler is given for <target> in <config>
+# (utils/GenerateBuildInfo.cmake): the last of the directory's
+# CMAKE_<LANG>_FLAGS, CMAKE_<LANG>_FLAGS_<CONFIG> and the target's options.
+function(expect_applied_optimization target config expected)
+  _ct_increment()
+  get_applied_optimization_level(${target} "${config}" _got)
+  if(NOT "${_got}" STREQUAL "${expected}")
+    _ct_fail("'${target}' in '${config}': applied optimization '${_got}', expected '${expected}'")
+  endif()
+endfunction()
+
 function(expect_target_property target prop expected)
   _ct_increment()
   get_target_property(_got ${target} ${prop})

@@ -18,9 +18,11 @@
 # When Python is unavailable, the original CMake implementation runs
 # and writes a plain-text report (always .txt regardless of format choice).
 #
-# Public API (unchanged):
+# Public API:
 #   generate_build_info_file(<target> <output_file>)
 #   save_target_properties(<target> <output_cmake_file>)
+#   get_applied_optimization_level(<target> <config> <out_var>)
+#   get_applied_optimization_levels(<target> <out_var> [<config>...])
 #
 # Python is detected once at include-time.  The result is cached in the
 # CMake variable GBINFO_PYTHON_EXECUTABLE (empty = not found / too old).
@@ -238,6 +240,23 @@ function(_gbinfo_write_context_json target_name context_file)
         endif()
     endforeach()
 
+    # The optimization flag each configuration is really given (see
+    # get_applied_optimization_levels), as a JSON object <config>: <flag>.
+    get_applied_optimization_levels("${target_name}" _gbinfo_opt_pairs)
+    set(_json_opt_applied "{")
+    set(_first TRUE)
+    foreach(_pair IN LISTS _gbinfo_opt_pairs)
+        string(REGEX MATCH "^([^=]*)=(.*)$" _unused "${_pair}")
+        _json_str("${CMAKE_MATCH_1}" _j_cfg)
+        _json_str("${CMAKE_MATCH_2}" _j_flag)
+        if(NOT _first)
+            string(APPEND _json_opt_applied ", ")
+        endif()
+        string(APPEND _json_opt_applied "\"${_j_cfg}\": \"${_j_flag}\"")
+        set(_first FALSE)
+    endforeach()
+    string(APPEND _json_opt_applied "}")
+
     # Build the JSON string (no external dependencies - pure CMake string ops)
     set(_json "{\n")
     string(APPEND _json "  \"project_name\": \"${_j_proj_name}\",\n")
@@ -279,6 +298,7 @@ function(_gbinfo_write_context_json target_name context_file)
     string(APPEND _json "  \"target_pic\": \"${_j_tgt_pic}\",\n")
     string(APPEND _json "  \"target_cxx_standard\": \"${_j_tgt_cxxstd}\",\n")
     string(APPEND _json "  \"opt_level\": \"${_j_opt_level}\",\n")
+    string(APPEND _json "  \"opt_applied\": ${_json_opt_applied},\n")
     string(APPEND _json "  \"lto_enabled\": \"${_j_lto}\",\n")
     string(APPEND _json "  \"pgo_enabled\": \"${_j_pgo}\",\n")
     string(APPEND _json "  \"pgo_mode\": \"${_j_pgo_mode}\",\n")
@@ -581,6 +601,824 @@ function(get_cxx_abi_info target_name abi_info_var)
     else()
         set(${abi_info_var} "- (not applicable)" PARENT_SCOPE)
     endif()
+endfunction()
+
+# ==========================================================================
+# The optimization level a target is really built with
+# ==========================================================================
+# The compiler takes the last optimization flag of its command line. CMake
+# builds that line from CMAKE_<LANG>_FLAGS and CMAKE_<LANG>_FLAGS_<CONFIG> of
+# the target's directory (the Release default is -O3 for GCC and Clang, /O2 for
+# MSVC), then the COMPILE_OPTIONS of the target, then the
+# INTERFACE_COMPILE_OPTIONS of the targets it links (depth first, repeated
+# options once). The options of configure_optimization_level are
+# COMPILE_OPTIONS, so they come after the flags of the directory and decide.
+# The functions below read the same places in the same order and report the
+# last optimization flag.
+#
+# When it is read: when the function is called. CMake builds with the value the
+# directory has when its CMakeLists.txt ends and with every option added to the
+# target later, so call these after the last change to the target, to the
+# targets it links and to the flags of its directory (the build info of
+# LumexLib is asked for at the end of its target configuration).
+#
+# What is understood: the generator expressions CONFIG, COMPILE_LANGUAGE,
+# COMPILE_LANG_AND_ID, <LANG>_COMPILER_ID, PLATFORM_ID, IF, NOT, AND, OR, BOOL,
+# STREQUAL, TARGET_EXISTS, TARGET_NAME, TARGET_NAME_IF_EXISTS, LINK_ONLY,
+# COMPILE_ONLY, LINK_LIBRARY, LINK_GROUP, 0 and 1 (the $<cond:...> form),
+# LOWER_CASE, UPPER_CASE, COMMA, SEMICOLON, ANGLE-R, BUILD_INTERFACE,
+# INSTALL_INTERFACE, nested, and the SHELL: prefix, in the options and in the
+# link libraries. An item with any other expression (TARGET_PROPERTY, ...), a
+# link item of that kind, or an expression that is never closed, cannot be
+# decided: when its text names an optimization flag (a link item: always), the
+# level is the last known one with a trailing '?' ("-O3?", or "?" when none is
+# known). Not read, and so not in the answer: options added after the call,
+# per-source flags, COMPILE_FLAGS, and what a target property says through
+# $<TARGET_PROPERTY>.
+
+# _gbinfo_in_list(<value> <list> <case_insensitive> <out_var>)
+#
+# <out_var> is 1 when <value> is an item of <list>, else 0.
+function(_gbinfo_in_list value items case_insensitive out_var)
+    set(_value "${value}")
+    if(case_insensitive)
+        string(TOUPPER "${_value}" _value)
+        string(TOUPPER "${items}" items)
+    endif()
+    set(_found 0)
+    if(NOT "${_value}" STREQUAL "")
+        list(FIND items "${_value}" _at)
+        if(_at GREATER -1)
+            set(_found 1)
+        endif()
+    endif()
+    set(${out_var} "${_found}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_genex_value(<body> <conditional> <config> <lang> <out_var>)
+#
+# The value of one generator expression whose arguments are already
+# evaluated. <body> is the text between "$<" and ">"; <conditional> is TRUE
+# when it began with a nested expression ($<$<CONFIG:Release>:-O2>: the
+# condition is already 0 or 1). An expression that is not understood, or one
+# that has an unknown argument, is "@GBINFO_UNKNOWN@".
+function(_gbinfo_genex_value body conditional config lang out_var)
+    set(_unknown "@GBINFO_UNKNOWN@")
+    set(_result "${_unknown}")
+
+    if(conditional)
+        if(body MATCHES "^([^:]*):(.*)$")
+            if("${CMAKE_MATCH_1}" STREQUAL "1")
+                set(_result "${CMAKE_MATCH_2}")
+            elseif("${CMAKE_MATCH_1}" STREQUAL "0")
+                set(_result "")
+            endif()
+        endif()
+        set(${out_var} "${_result}" PARENT_SCOPE)
+        return()
+    endif()
+
+    if(body MATCHES "^([A-Za-z0-9_-]+)(:(.*))?$")
+        set(_name "${CMAKE_MATCH_1}")
+        set(_has_args FALSE)
+        set(_args "")
+        if(NOT "${CMAKE_MATCH_2}" STREQUAL "")
+            set(_has_args TRUE)
+            set(_args "${CMAKE_MATCH_3}")
+        endif()
+    else()
+        set(${out_var} "${_result}" PARENT_SCOPE)
+        return()
+    endif()
+    string(REPLACE "," ";" _items "${_args}")
+    set(_args_unknown FALSE)
+    if(_args MATCHES "@GBINFO_UNKNOWN@")
+        set(_args_unknown TRUE)
+    endif()
+
+    if(_args_unknown AND NOT _name MATCHES "^(IF|AND|OR|1|0)$")
+        # an argument is not known: the whole expression is not
+    elseif(_name STREQUAL "1")
+        set(_result "${_args}")
+    elseif(_name STREQUAL "0")
+        set(_result "")
+    elseif(_name STREQUAL "CONFIG")
+        if(_has_args)
+            _gbinfo_in_list("${config}" "${_items}" TRUE _result)
+        else()
+            set(_result "${config}")
+        endif()
+    elseif(_name STREQUAL "COMPILE_LANGUAGE")
+        if(_has_args)
+            _gbinfo_in_list("${lang}" "${_items}" FALSE _result)
+        else()
+            set(_result "${lang}")
+        endif()
+    elseif(_name STREQUAL "COMPILE_LANG_AND_ID")
+        set(_result 0)
+        if(_args MATCHES "^([^,]*),(.*)$")
+            if("${CMAKE_MATCH_1}" STREQUAL "${lang}")
+                string(REPLACE "," ";" _ids "${CMAKE_MATCH_2}")
+                _gbinfo_in_list("${CMAKE_${lang}_COMPILER_ID}" "${_ids}" FALSE _result)
+            endif()
+        else()
+            set(_result "${_unknown}")
+        endif()
+    elseif(_name MATCHES "^([A-Z0-9_]+)_COMPILER_ID$")
+        set(_id "${CMAKE_${CMAKE_MATCH_1}_COMPILER_ID}")
+        if(_has_args)
+            _gbinfo_in_list("${_id}" "${_items}" FALSE _result)
+        else()
+            set(_result "${_id}")
+        endif()
+    elseif(_name STREQUAL "PLATFORM_ID")
+        if(_has_args)
+            _gbinfo_in_list("${CMAKE_SYSTEM_NAME}" "${_items}" FALSE _result)
+        else()
+            set(_result "${CMAKE_SYSTEM_NAME}")
+        endif()
+    elseif(_name STREQUAL "NOT")
+        if("${_args}" STREQUAL "0")
+            set(_result 1)
+        elseif("${_args}" STREQUAL "1")
+            set(_result 0)
+        endif()
+    elseif(_name STREQUAL "BOOL")
+        # The constants are false in any case; the suffix -NOTFOUND only as is.
+        string(TOUPPER "${_args}" _upper)
+        if("${_upper}" STREQUAL ""
+            OR _upper MATCHES "^(0|FALSE|OFF|N|NO|IGNORE|NOTFOUND)$"
+            OR _args MATCHES "-NOTFOUND$")
+            set(_result 0)
+        else()
+            set(_result 1)
+        endif()
+    elseif(_name STREQUAL "AND" OR _name STREQUAL "OR")
+        # AND stops at the first 0, OR at the first 1; an unknown member
+        # decides only when no member does.
+        if(_name STREQUAL "AND")
+            set(_stop 0)
+            set(_rest 1)
+        else()
+            set(_stop 1)
+            set(_rest 0)
+        endif()
+        set(_result "${_rest}")
+        set(_seen_unknown FALSE)
+        foreach(_member IN LISTS _items)
+            if("${_member}" STREQUAL "${_stop}")
+                set(_result "${_stop}")
+                set(_seen_unknown FALSE)
+                break()
+            elseif(NOT "${_member}" STREQUAL "${_rest}")
+                set(_seen_unknown TRUE)
+            endif()
+        endforeach()
+        if(_seen_unknown)
+            set(_result "${_unknown}")
+        endif()
+    elseif(_name STREQUAL "IF")
+        if(_args MATCHES "^([^,]*),([^,]*),([^,]*)$")
+            if("${CMAKE_MATCH_1}" STREQUAL "1")
+                set(_result "${CMAKE_MATCH_2}")
+            elseif("${CMAKE_MATCH_1}" STREQUAL "0")
+                set(_result "${CMAKE_MATCH_3}")
+            endif()
+        endif()
+    elseif(_name STREQUAL "STREQUAL")
+        if(_args MATCHES "^([^,]*),([^,]*)$")
+            if("${CMAKE_MATCH_1}" STREQUAL "${CMAKE_MATCH_2}")
+                set(_result 1)
+            else()
+                set(_result 0)
+            endif()
+        endif()
+    elseif(_name STREQUAL "LOWER_CASE")
+        string(TOLOWER "${_args}" _result)
+    elseif(_name STREQUAL "UPPER_CASE")
+        string(TOUPPER "${_args}" _result)
+    elseif(_name STREQUAL "COMMA")
+        set(_result "@GBINFO_COMMA@")
+    elseif(_name STREQUAL "SEMICOLON")
+        set(_result "@GBINFO_LITSEMI@")
+    elseif(_name STREQUAL "ANGLE-R")
+        set(_result "@GBINFO_ANGLE@")
+    elseif(_name STREQUAL "BUILD_INTERFACE" OR _name STREQUAL "BUILD_LOCAL_INTERFACE")
+        set(_result "${_args}")
+    elseif(_name STREQUAL "INSTALL_INTERFACE" OR _name STREQUAL "LINK_ONLY")
+        set(_result "")
+    elseif(_name STREQUAL "COMPILE_ONLY" OR _name STREQUAL "TARGET_NAME")
+        set(_result "${_args}")
+    elseif(_name STREQUAL "TARGET_EXISTS")
+        set(_result 0)
+        if(NOT "${_args}" STREQUAL "" AND TARGET "${_args}")
+            set(_result 1)
+        endif()
+    elseif(_name STREQUAL "TARGET_NAME_IF_EXISTS")
+        set(_result "")
+        if(NOT "${_args}" STREQUAL "" AND TARGET "${_args}")
+            set(_result "${_args}")
+        endif()
+    elseif(_name STREQUAL "LINK_LIBRARY" OR _name STREQUAL "LINK_GROUP")
+        # $<LINK_LIBRARY:feature,lib...>: the libraries, one item each.
+        set(_result "${_unknown}")
+        if(_args MATCHES "^[^,]*,(.*)$")
+            string(REPLACE "," "@GBINFO_SEMI@" _result "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+    set(${out_var} "${_result}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_expand_genex(<text> <config> <lang> <out_var>)
+#
+# <text> with every generator expression replaced by its value. Nested
+# expressions are evaluated first, so a branch that is not taken may hold an
+# unknown expression without making the result unknown. The ';' of <text> must
+# be "@GBINFO_SEMI@" already.
+function(_gbinfo_expand_genex text config lang out_var)
+    string(REGEX MATCHALL "[$]<|>|[^$>]+|[$]" _tokens "${text}")
+    set(_depth 0)
+    set(_text_0 "")
+    set(_has_0 FALSE)
+    set(_nested_first_0 FALSE)
+    foreach(_token IN LISTS _tokens)
+        if("${_token}" STREQUAL "$<")
+            math(EXPR _depth "${_depth} + 1")
+            set(_text_${_depth} "")
+            set(_has_${_depth} FALSE)
+            set(_nested_first_${_depth} FALSE)
+        elseif("${_token}" STREQUAL ">" AND _depth GREATER 0)
+            set(_body "${_text_${_depth}}")
+            set(_conditional "${_nested_first_${_depth}}")
+            math(EXPR _depth "${_depth} - 1")
+            _gbinfo_genex_value("${_body}" "${_conditional}" "${config}" "${lang}" _value)
+            if(NOT _has_${_depth})
+                set(_nested_first_${_depth} TRUE)
+            endif()
+            set(_has_${_depth} TRUE)
+            string(APPEND _text_${_depth} "${_value}")
+        else()
+            set(_has_${_depth} TRUE)
+            string(APPEND _text_${_depth} "${_token}")
+        endif()
+    endforeach()
+    if(_depth GREATER 0)
+        set(_text_0 "@GBINFO_UNKNOWN@")
+    endif()
+    set(${out_var} "${_text_0}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_level_of_token(<token> <out_var>)
+#
+# The optimization level a flag sets, or the empty string. GCC, Clang, Intel
+# on Linux: -O -O0 -O1 -O2 -O3 -Os -Og -Oz -Ofast. MSVC and clang-cl:
+# /Od /O1 /O2 /Ox, also with '-' and combined (/Odi is /Od and /Oi; /Os /Ot
+# /Oi /Oy /Og /Ob<n> refine a level and are not one). Only for clang-cl and
+# Intel on Windows: the GNU spellings (-O3, -Ofast, ...) and /clang:-O<n>; only
+# for Intel: /O0 and /O3.
+function(_gbinfo_level_of_token token out_var)
+    set(_level "")
+    set(_id "${CMAKE_CXX_COMPILER_ID}")
+    if("${_id}" STREQUAL "")
+        set(_id "${CMAKE_C_COMPILER_ID}")
+    endif()
+    set(_gnu_spelling FALSE)
+    if(_id MATCHES "Clang" OR _id MATCHES "^Intel")
+        set(_gnu_spelling TRUE)
+    endif()
+
+    set(_flag "${token}")
+    if(MSVC AND _id MATCHES "Clang" AND _flag MATCHES "^/clang:(.*)$")
+        set(_flag "${CMAKE_MATCH_1}")
+    endif()
+
+    if(MSVC)
+        if(_gnu_spelling AND _flag MATCHES "^-O([0-9]|s|g|z|fast)?$")
+            set(_level "${_flag}")
+        elseif(_flag MATCHES "^([/-])O([A-Za-z0-9-]+)$")
+            set(_prefix "${CMAKE_MATCH_1}")
+            string(REGEX MATCHALL "b[0-9]|[A-Za-z0-9]-?" _chars "${CMAKE_MATCH_2}")
+            foreach(_char IN LISTS _chars)
+                if(_char MATCHES "^(d|x|1|2)$" OR (_id MATCHES "^Intel" AND _char MATCHES "^(0|3)$"))
+                    set(_level "${_prefix}O${_char}")
+                endif()
+            endforeach()
+        endif()
+    elseif(_flag MATCHES "^-O([0-9]|s|g|z|fast)?$")
+        set(_level "${_flag}")
+    endif()
+    set(${out_var} "${_level}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_text_mentions_level(<text> <out_var>)
+#
+# TRUE when <text> (an item that could not be evaluated) names an optimization
+# flag anywhere, in any branch.
+function(_gbinfo_text_mentions_level text out_var)
+    set(_mentions FALSE)
+    string(REGEX MATCHALL "(^|[:,; >])[/-]O[A-Za-z0-9]*" _candidates "${text}")
+    foreach(_candidate IN LISTS _candidates)
+        string(REGEX REPLACE "^[:,; >]" "" _candidate "${_candidate}")
+        _gbinfo_level_of_token("${_candidate}" _level)
+        if(NOT "${_level}" STREQUAL "")
+            set(_mentions TRUE)
+        endif()
+    endforeach()
+    set(${out_var} "${_mentions}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_group_items(<raw> <out_items> <out_open>)
+#
+# Cuts a CMake list at the top level only: the ';' inside a generator
+# expression ($<$<CONFIG:Release>:/O2;/Oi>) does not end an item. <out_items> is
+# the list of the items, each with its inner ';' written "@GBINFO_SEMI@";
+# <out_open> is the text of an expression that is never closed (and holds
+# everything after it), or empty.
+function(_gbinfo_group_items raw out_items out_open)
+    set(_result "")
+    set(_item "")
+    set(_depth 0)
+    foreach(_part IN LISTS raw)
+        if(_depth GREATER 0)
+            string(APPEND _item ";${_part}")
+        else()
+            set(_item "${_part}")
+        endif()
+        if(NOT _part MATCHES "[$<>]")
+            if(_depth EQUAL 0)
+                list(APPEND _result "${_item}")
+            endif()
+            continue()
+        endif()
+        string(REGEX MATCHALL "[$]<" _opened "${_part}")
+        string(REGEX MATCHALL ">" _closed "${_part}")
+        list(LENGTH _opened _n_opened)
+        list(LENGTH _closed _n_closed)
+        math(EXPR _depth "${_depth} + ${_n_opened} - ${_n_closed}")
+        if(_depth GREATER 0)
+            continue()
+        endif()
+        set(_depth 0)
+        string(REPLACE ";" "@GBINFO_SEMI@" _item "${_item}")
+        list(APPEND _result "${_item}")
+    endforeach()
+    set(_open "")
+    if(_depth GREATER 0)
+        set(_open "${_item}")
+    endif()
+    set(${out_items} "${_result}" PARENT_SCOPE)
+    set(${out_open} "${_open}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_evaluate_options(<raw> <config> <lang> <out_var>)
+#
+# Evaluates the COMPILE_OPTIONS list <raw> for <config> and <lang>. <out_var> is
+# the flat list of the flags that apply, with the item "@GBINFO_UNKNOWN_LEVEL@"
+# where an expression that could not be evaluated names an optimization flag
+# (an expression that is never closed is such an expression, with everything
+# after it). Repeated flags are not removed here.
+function(_gbinfo_evaluate_options raw config lang out_var)
+    if(MSVC)
+        set(_shell_mode WINDOWS_COMMAND)
+    else()
+        set(_shell_mode UNIX_COMMAND)
+    endif()
+    string(TOUPPER "${config}" _config_up)
+    _gbinfo_group_items("${raw}" _items _open)
+    set(_result "")
+    foreach(_item IN LISTS _items)
+        set(_value "")
+        # The options of this pack are one $<$<CONFIG:...>:flags> or a plain
+        # flag: no need for the expansion of an expression for those.
+        if(NOT _item MATCHES "[$]<")
+            set(_value "${_item}")
+        elseif(_item MATCHES "^[$]<[$]<CONFIG:([A-Za-z0-9_,]*)>:([^$<>]*)>$")
+            string(TOUPPER "${CMAKE_MATCH_1}" _wanted)
+            set(_inner "${CMAKE_MATCH_2}")
+            string(REPLACE "," ";" _wanted "${_wanted}")
+            list(FIND _wanted "${_config_up}" _found)
+            if(NOT "${_config_up}" STREQUAL "" AND _found GREATER -1)
+                set(_value "${_inner}")
+            endif()
+        else()
+            _gbinfo_expand_genex("${_item}" "${config}" "${lang}" _value)
+        endif()
+        string(REPLACE "@GBINFO_SEMI@" ";" _value "${_value}")
+        string(REPLACE "@GBINFO_SEMI@" ";" _text "${_item}")
+        foreach(_flag IN LISTS _value)
+            if(_flag MATCHES "@GBINFO_UNKNOWN@")
+                _gbinfo_text_mentions_level("${_text}" _mentions)
+                if(_mentions)
+                    list(APPEND _result "@GBINFO_UNKNOWN_LEVEL@")
+                endif()
+                continue()
+            endif()
+            string(REPLACE "@GBINFO_COMMA@" "," _flag "${_flag}")
+            string(REPLACE "@GBINFO_ANGLE@" ">" _flag "${_flag}")
+            if(_flag MATCHES "^SHELL:(.*)$")
+                separate_arguments(_split ${_shell_mode} "${CMAKE_MATCH_1}")
+                list(APPEND _result ${_split})
+            else()
+                list(APPEND _result "${_flag}")
+            endif()
+        endforeach()
+    endforeach()
+    if(NOT "${_open}" STREQUAL "")
+        _gbinfo_text_mentions_level("${_open}" _mentions)
+        if(_mentions)
+            list(APPEND _result "@GBINFO_UNKNOWN_LEVEL@")
+        endif()
+    endif()
+    set(${out_var} "${_result}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_unique_options(<out_var> <flags>...)
+#
+# The flags without the repeated ones: CMake keeps the first of equal compile
+# options and drops the later ones. The "@GBINFO_UNKNOWN_LEVEL@" items stay
+# where they are.
+function(_gbinfo_unique_options out_var)
+    set(_result "")
+    set(_seen "")
+    foreach(_flag IN LISTS ARGN)
+        if("${_flag}" STREQUAL "@GBINFO_UNKNOWN_LEVEL@")
+            list(APPEND _result "${_flag}")
+            continue()
+        endif()
+        list(FIND _seen "${_flag}" _at)
+        if(_at EQUAL -1)
+            list(APPEND _seen "${_flag}")
+            list(APPEND _result "${_flag}")
+        endif()
+    endforeach()
+    set(${out_var} "${_result}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_last_optimization_flag(<out_var> <flags>...)
+#
+# The last optimization-level flag of <flags> (see _gbinfo_level_of_token), or
+# the empty string. When the last thing that names a level is an item that
+# could not be evaluated, the answer is the last known flag with a trailing
+# '?'.
+function(_gbinfo_last_optimization_flag out_var)
+    set(_last "")
+    set(_pending FALSE)
+    foreach(_flag IN LISTS ARGN)
+        if("${_flag}" STREQUAL "@GBINFO_UNKNOWN_LEVEL@")
+            set(_pending TRUE)
+            continue()
+        endif()
+        _gbinfo_level_of_token("${_flag}" _level)
+        if(NOT "${_level}" STREQUAL "")
+            set(_last "${_level}")
+            set(_pending FALSE)
+        endif()
+    endforeach()
+    if(_pending)
+        string(APPEND _last "?")
+    endif()
+    set(${out_var} "${_last}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_directory_definition(<dir> <variable> <out_var>)
+#
+# The value <variable> has in the directory <dir>: CMAKE_<LANG>_FLAGS_<CONFIG>
+# is read by CMake per directory, and a target made in a subdirectory is not
+# built with the value of the directory that configures it.
+# CMake finds a directory by its source path: one that was added twice (to two
+# binary directories) is the first of them.
+function(_gbinfo_directory_definition dir variable out_var)
+    if("${dir}" STREQUAL "" OR "${dir}" STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}")
+        set(_value "${${variable}}")
+    else()
+        get_directory_property(_value DIRECTORY "${dir}" DEFINITION "${variable}")
+    endif()
+    set(${out_var} "${_value}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_target_languages(<target> <out_var>)
+#
+# The languages (C, CXX) the sources of <target> are compiled as, the main one
+# first: CXX when there is a C++ source, else C. A target with neither (header
+# only, generated sources) takes its LINKER_LANGUAGE, else CXX, else C.
+function(_gbinfo_target_languages target_name out_var)
+    set(_has_c FALSE)
+    set(_has_cxx FALSE)
+    get_target_property(_sources "${target_name}" SOURCES)
+    foreach(_source IN LISTS _sources)
+        if(_source MATCHES "[$]<")
+            continue()
+        endif()
+        get_filename_component(_ext "${_source}" LAST_EXT)
+        string(REGEX REPLACE "^[.]" "" _ext "${_ext}")
+        if("${_ext}" STREQUAL "" OR _ext MATCHES "^(m|mm)$")
+            continue()
+        endif()
+        list(FIND CMAKE_CXX_SOURCE_FILE_EXTENSIONS "${_ext}" _at_cxx)
+        list(FIND CMAKE_C_SOURCE_FILE_EXTENSIONS "${_ext}" _at_c)
+        if(_at_cxx GREATER -1)
+            set(_has_cxx TRUE)
+        elseif(_at_c GREATER -1)
+            set(_has_c TRUE)
+        endif()
+    endforeach()
+
+    set(_languages "")
+    if(_has_cxx)
+        list(APPEND _languages CXX)
+    endif()
+    if(_has_c)
+        list(APPEND _languages C)
+    endif()
+    if(NOT _languages)
+        get_target_property(_linker "${target_name}" LINKER_LANGUAGE)
+        if("${_linker}" STREQUAL "C" OR "${_linker}" STREQUAL "CXX")
+            set(_languages "${_linker}")
+        elseif(CMAKE_CXX_COMPILER_LOADED OR NOT CMAKE_C_COMPILER_LOADED)
+            set(_languages CXX)
+        else()
+            set(_languages C)
+        endif()
+    endif()
+    set(${out_var} "${_languages}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_interface_options(<target> <config> <lang> <out_options> <out_unknown>)
+#
+# The INTERFACE_COMPILE_OPTIONS of the targets <target> links, in the order
+# CMake collects them: depth first, a target's options before the targets of
+# its INTERFACE_LINK_LIBRARIES, each target once. The items of LINK_LIBRARIES
+# are evaluated for <config> and <lang> ($<BUILD_INTERFACE:t>,
+# $<$<CONFIG:Release>:t>, $<TARGET_NAME_IF_EXISTS:t>, ...; $<LINK_ONLY:t> adds
+# nothing); the keywords debug, optimized and general are honoured. A name that
+# is not a target (a library file, -lm) is left out. <out_unknown> is TRUE when
+# an item could not be evaluated: it may be a target that has options.
+function(_gbinfo_interface_options target_name config lang out_options out_unknown)
+    set(_raw "")
+    set(_seen "")
+    set(_unknown FALSE)
+    string(TOUPPER "${config}" _config_up)
+    get_target_property(_libs "${target_name}" LINK_LIBRARIES)
+    if(NOT _libs)
+        set(_libs "")
+    endif()
+    _gbinfo_group_items("${_libs}" _queue _open)
+    if(NOT "${_open}" STREQUAL "")
+        set(_unknown TRUE)
+    endif()
+    set(_keyword "")
+    while(TRUE)
+        list(LENGTH _queue _n_queue)
+        if(_n_queue EQUAL 0)
+            break()
+        endif()
+        list(GET _queue 0 _item)
+        list(REMOVE_AT _queue 0)
+        if("${_item}" MATCHES "^(debug|optimized|general)$")
+            set(_keyword "${_item}")
+            continue()
+        endif()
+        set(_applies TRUE)
+        if("${_keyword}" STREQUAL "debug" AND NOT "${_config_up}" STREQUAL "DEBUG")
+            set(_applies FALSE)
+        elseif("${_keyword}" STREQUAL "optimized" AND "${_config_up}" STREQUAL "DEBUG")
+            set(_applies FALSE)
+        endif()
+        set(_keyword "")
+        if(NOT _applies)
+            continue()
+        endif()
+
+        set(_names "${_item}")
+        if(_item MATCHES "[$]<")
+            _gbinfo_expand_genex("${_item}" "${config}" "${lang}" _names)
+            if(_names MATCHES "@GBINFO_UNKNOWN@")
+                set(_unknown TRUE)
+                string(REPLACE "@GBINFO_UNKNOWN@" "" _names "${_names}")
+            endif()
+            string(REPLACE "@GBINFO_SEMI@" ";" _names "${_names}")
+        endif()
+
+        set(_children "")
+        foreach(_name IN LISTS _names)
+            if(NOT TARGET "${_name}")
+                continue()
+            endif()
+            get_target_property(_aliased "${_name}" ALIASED_TARGET)
+            if(_aliased)
+                set(_name "${_aliased}")
+            endif()
+            list(FIND _seen "${_name}" _at)
+            if(_at GREATER -1)
+                continue()
+            endif()
+            list(APPEND _seen "${_name}")
+            get_target_property(_options "${_name}" INTERFACE_COMPILE_OPTIONS)
+            if(_options)
+                list(APPEND _raw "${_options}")
+            endif()
+            get_target_property(_dep_libs "${_name}" INTERFACE_LINK_LIBRARIES)
+            if(_dep_libs)
+                _gbinfo_group_items("${_dep_libs}" _dep_items _dep_open)
+                if(NOT "${_dep_open}" STREQUAL "")
+                    set(_unknown TRUE)
+                endif()
+                list(APPEND _children ${_dep_items})
+            endif()
+        endforeach()
+        # Depth first: the libraries of this one come before the next sibling.
+        set(_queue ${_children} ${_queue})
+    endwhile()
+    set(${out_options} "${_raw}" PARENT_SCOPE)
+    set(${out_unknown} "${_unknown}" PARENT_SCOPE)
+endfunction()
+
+# get_applied_optimization_level(<target> <config> <out_var> [LANGUAGE <lang>])
+#
+# <out_var> is the last optimization flag of CMAKE_<LANG>_FLAGS,
+# CMAKE_<LANG>_FLAGS_<CONFIG> (both of the target's directory), the
+# COMPILE_OPTIONS of the target and the INTERFACE_COMPILE_OPTIONS of the
+# targets it links (-O2, /O2, ...; repeated compile options are counted once,
+# as CMake does): the empty string when there is none; the last known flag with
+# a trailing '?' when a generator expression that cannot be evaluated may carry
+# a later one. <lang> is C or CXX, by default the main language of the target
+# (CXX when it has C++ sources, else C). <config> may be empty (a single-config
+# build without CMAKE_BUILD_TYPE): no per-config flags then. An INTERFACE
+# library is not compiled: the empty string. Read when called: see the note
+# above.
+function(get_applied_optimization_level target_name config out_var)
+    cmake_parse_arguments(_gbinfo "" "LANGUAGE" "" ${ARGN})
+
+    get_target_property(_aliased "${target_name}" ALIASED_TARGET)
+    if(_aliased)
+        set(target_name "${_aliased}")
+    endif()
+    get_target_property(_type "${target_name}" TYPE)
+    if("${_type}" STREQUAL "INTERFACE_LIBRARY")
+        set(${out_var} "" PARENT_SCOPE)
+        return()
+    endif()
+
+    if(_gbinfo_LANGUAGE)
+        set(_lang "${_gbinfo_LANGUAGE}")
+    else()
+        _gbinfo_target_languages("${target_name}" _languages)
+        list(GET _languages 0 _lang)
+    endif()
+
+    get_target_property(_dir "${target_name}" SOURCE_DIR)
+    if(NOT _dir)
+        set(_dir "")
+    endif()
+
+    _gbinfo_directory_definition("${_dir}" "CMAKE_${_lang}_FLAGS" _flags)
+    if(NOT "${config}" STREQUAL "")
+        string(TOUPPER "${config}" _config_up)
+        _gbinfo_directory_definition("${_dir}" "CMAKE_${_lang}_FLAGS_${_config_up}" _config_flags)
+        string(APPEND _flags " ${_config_flags}")
+    endif()
+    if(MSVC)
+        separate_arguments(_flag_list WINDOWS_COMMAND "${_flags}")
+    else()
+        separate_arguments(_flag_list UNIX_COMMAND "${_flags}")
+    endif()
+
+    get_target_property(_raw "${target_name}" COMPILE_OPTIONS)
+    if(NOT _raw)
+        set(_raw "")
+    endif()
+    _gbinfo_interface_options("${target_name}" "${config}" "${_lang}" _interface_raw _interface_unknown)
+    if(_interface_raw)
+        list(APPEND _raw "${_interface_raw}")
+    endif()
+    _gbinfo_evaluate_options("${_raw}" "${config}" "${_lang}" _option_list)
+    if(_interface_unknown)
+        list(APPEND _option_list "@GBINFO_UNKNOWN_LEVEL@")
+    endif()
+    _gbinfo_unique_options(_option_list ${_option_list})
+
+    _gbinfo_last_optimization_flag(_level ${_flag_list} ${_option_list})
+    set(${out_var} "${_level}" PARENT_SCOPE)
+endfunction()
+
+# _gbinfo_applied_key(<target> <out_var> <config>...)
+#
+# What the answer of get_applied_optimization_levels depends on, as one string:
+# the options and link libraries of the target and of the targets it links
+# directly, its sources, and the flag variables of its directory.
+function(_gbinfo_applied_key target_name out_var)
+    set(_key "${ARGN}|${CMAKE_BUILD_TYPE}|${CMAKE_CONFIGURATION_TYPES}")
+    foreach(_property IN ITEMS COMPILE_OPTIONS LINK_LIBRARIES SOURCES LINKER_LANGUAGE SOURCE_DIR)
+        get_target_property(_value "${target_name}" ${_property})
+        string(APPEND _key "|${_value}")
+    endforeach()
+    get_target_property(_dir "${target_name}" SOURCE_DIR)
+    if(NOT _dir)
+        set(_dir "")
+    endif()
+    get_target_property(_libs "${target_name}" LINK_LIBRARIES)
+    foreach(_lib IN LISTS _libs)
+        if(TARGET "${_lib}")
+            foreach(_property IN ITEMS INTERFACE_COMPILE_OPTIONS INTERFACE_LINK_LIBRARIES)
+                get_target_property(_value "${_lib}" ${_property})
+                string(APPEND _key "|${_value}")
+            endforeach()
+        endif()
+    endforeach()
+    set(_configs DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    foreach(_config IN LISTS ARGN)
+        string(TOUPPER "${_config}" _config_up)
+        list(APPEND _configs "${_config_up}")
+    endforeach()
+    foreach(_lang IN ITEMS C CXX)
+        _gbinfo_directory_definition("${_dir}" "CMAKE_${_lang}_FLAGS" _value)
+        string(APPEND _key "|${_value}")
+        foreach(_config IN LISTS _configs)
+            _gbinfo_directory_definition("${_dir}" "CMAKE_${_lang}_FLAGS_${_config}" _value)
+            string(APPEND _key "|${_value}")
+        endforeach()
+    endforeach()
+    set(${out_var} "${_key}" PARENT_SCOPE)
+endfunction()
+
+# get_applied_optimization_levels(<target> <out_var> [<config>...])
+#
+# <out_var> is a list of <config>=<flag> items (get_applied_optimization_level
+# for each): the configurations of a multi-config generator, or the one
+# CMAKE_BUILD_TYPE of a single-config generator ("(no build type)" when it is
+# empty), or the <config>s given. A target that also has sources of the other
+# language (a C file next to C++ files) gets a second item per configuration,
+# "<config> (C)=<flag>". Empty when <target> is not a target (the build-info
+# script of a finished build reads the list saved with the target properties
+# instead). The answer is kept per target and asked again only when what it
+# depends on changed (the options, link libraries and sources of the target,
+# the options of the targets it links directly, the flags of its directory):
+# the context file and the saved properties of one target ask twice.
+function(get_applied_optimization_levels target_name out_var)
+    set(_pairs "")
+    if(TARGET "${target_name}")
+        get_target_property(_aliased "${target_name}" ALIASED_TARGET)
+        if(_aliased)
+            set(_real "${_aliased}")
+        else()
+            set(_real "${target_name}")
+        endif()
+        get_target_property(_type "${_real}" TYPE)
+
+        set(_configs ${ARGN})
+        get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(NOT _configs)
+            if(_multi_config AND CMAKE_CONFIGURATION_TYPES)
+                set(_configs ${CMAKE_CONFIGURATION_TYPES})
+            elseif(CMAKE_BUILD_TYPE)
+                set(_configs "${CMAKE_BUILD_TYPE}")
+            endif()
+        endif()
+
+        if("${_type}" STREQUAL "INTERFACE_LIBRARY")
+            # Nothing is compiled: an empty answer for each configuration.
+            if(NOT _configs)
+                set(_configs "(no build type)")
+            endif()
+            foreach(_config IN LISTS _configs)
+                list(APPEND _pairs "${_config}=")
+            endforeach()
+            set(${out_var} "${_pairs}" PARENT_SCOPE)
+            return()
+        endif()
+
+        _gbinfo_applied_key("${_real}" _key ${_configs})
+        get_property(_cached_key GLOBAL PROPERTY "_GBINFO_APPLIED_KEY_${_real}")
+        if(DEFINED _cached_key AND "${_cached_key}" STREQUAL "${_key}")
+            get_property(_cached GLOBAL PROPERTY "_GBINFO_APPLIED_VALUE_${_real}")
+            set(${out_var} "${_cached}" PARENT_SCOPE)
+            return()
+        endif()
+
+        _gbinfo_target_languages("${_real}" _languages)
+        list(GET _languages 0 _main)
+        list(REMOVE_AT _languages 0)
+        if(_configs)
+            foreach(_config IN LISTS _configs)
+                get_applied_optimization_level("${_real}" "${_config}" _level LANGUAGE ${_main})
+                list(APPEND _pairs "${_config}=${_level}")
+                foreach(_other IN LISTS _languages)
+                    get_applied_optimization_level("${_real}" "${_config}" _level LANGUAGE ${_other})
+                    list(APPEND _pairs "${_config} (${_other})=${_level}")
+                endforeach()
+            endforeach()
+        else()
+            get_applied_optimization_level("${_real}" "" _level LANGUAGE ${_main})
+            list(APPEND _pairs "(no build type)=${_level}")
+            foreach(_other IN LISTS _languages)
+                get_applied_optimization_level("${_real}" "" _level LANGUAGE ${_other})
+                list(APPEND _pairs "(no build type) (${_other})=${_level}")
+            endforeach()
+        endif()
+        set_property(GLOBAL PROPERTY "_GBINFO_APPLIED_KEY_${_real}" "${_key}")
+        set_property(GLOBAL PROPERTY "_GBINFO_APPLIED_VALUE_${_real}" "${_pairs}")
+    endif()
+    set(${out_var} "${_pairs}" PARENT_SCOPE)
 endfunction()
 
 # Function to get compiler flags as string (formatted for multi-line output)
@@ -2551,6 +3389,7 @@ function(save_target_properties target_name properties_file)
     get_target_property(LINK_LIBRARIES ${target_name} LINK_LIBRARIES)
     get_target_property(INTERFACE_LINK_LIBRARIES ${target_name} INTERFACE_LINK_LIBRARIES)
     get_target_property(INTERPROCEDURAL_OPTIMIZATION ${target_name} INTERPROCEDURAL_OPTIMIZATION)
+    get_applied_optimization_levels(${target_name} APPLIED_OPTIMIZATION)
 
     # Save to file
     file(WRITE "${properties_file}"
@@ -2566,6 +3405,7 @@ function(save_target_properties target_name properties_file)
         "set(LINK_LIBRARIES \"${LINK_LIBRARIES}\")\n"
         "set(INTERFACE_LINK_LIBRARIES \"${INTERFACE_LINK_LIBRARIES}\")\n"
         "set(INTERPROCEDURAL_OPTIMIZATION \"${INTERPROCEDURAL_OPTIMIZATION}\")\n"
+        "set(APPLIED_OPTIMIZATION \"${APPLIED_OPTIMIZATION}\")\n"
         "set(CMAKE_BINARY_DIR \"${CMAKE_BINARY_DIR}\")\n"
         "set(CMAKE_SOURCE_DIR \"${CMAKE_SOURCE_DIR}\")\n"
         "set(PROJECT_NAME \"${PROJECT_NAME}\")\n"
@@ -3176,23 +4016,43 @@ function(generate_build_info_file target_name output_file)
     # Detect security features
     detect_security_features(${target_name} HAS_ASLR HAS_DEP HAS_CFG HAS_STACK_CANARY)
 
-    # Get optimization level
-    if(MSVC)
-        if(CMAKE_BUILD_TYPE STREQUAL "Release")
-            set(OPT_LEVEL "/O2")
-        elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
-            set(OPT_LEVEL "/Od")
-        else()
-            set(OPT_LEVEL "/O2")
+    # Get optimization level: the flag the compiler is really given. A run of
+    # the POST_BUILD script has no target and reads the list saved with the
+    # target properties (save_target_properties).
+    get_applied_optimization_levels(${target_name} _opt_pairs)
+    if(NOT _opt_pairs AND DEFINED APPLIED_OPTIMIZATION)
+        set(_opt_pairs "${APPLIED_OPTIMIZATION}")
+    endif()
+    # The POST_BUILD script of a multi-config build passes the configuration
+    # being built (-Dbuild_config=$<CONFIG>): only its items are reported.
+    if(DEFINED build_config AND NOT "${build_config}" STREQUAL "")
+        set(_opt_built "")
+        foreach(_pair IN LISTS _opt_pairs)
+            if(_pair MATCHES "^${build_config}(=| \\()")
+                list(APPEND _opt_built "${_pair}")
+            endif()
+        endforeach()
+        set(_opt_pairs "${_opt_built}")
+    endif()
+    set(OPT_LEVEL "")
+    list(LENGTH _opt_pairs _opt_count)
+    foreach(_pair IN LISTS _opt_pairs)
+        string(REGEX MATCH "^([^=]*)=(.*)$" _unused "${_pair}")
+        set(_opt_config "${CMAKE_MATCH_1}")
+        set(_opt_flag "${CMAKE_MATCH_2}")
+        if(_opt_flag STREQUAL "")
+            set(_opt_flag "- (none, compiler default)")
         endif()
-    else()
-        if(CMAKE_BUILD_TYPE STREQUAL "Release")
-            set(OPT_LEVEL "-O3")
-        elseif(CMAKE_BUILD_TYPE STREQUAL "Debug")
-            set(OPT_LEVEL "-O0")
+        if(_opt_count EQUAL 1)
+            set(OPT_LEVEL "${_opt_flag}")
+        elseif(OPT_LEVEL STREQUAL "")
+            set(OPT_LEVEL "${_opt_config}: ${_opt_flag}")
         else()
-            set(OPT_LEVEL "-O2")
+            string(APPEND OPT_LEVEL ", ${_opt_config}: ${_opt_flag}")
         endif()
+    endforeach()
+    if(OPT_LEVEL STREQUAL "")
+        set(OPT_LEVEL "- (not available)")
     endif()
 
     # Get debug symbols

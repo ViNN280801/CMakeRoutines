@@ -15,6 +15,10 @@
 #         [-Dpython_script=<GenerateBuildInfo.py>]
 #         [-Dbuild_info_format=<txt|json|yaml|ini>]
 #         [-Dtarget_binary_path=<compiled-binary>]
+#         [-Dbuild_config=<config>]   (multi-config: $<CONFIG>; the report then
+#                                      names the optimization level of that
+#                                      configuration only, in the Python
+#                                      report as in the CMake-native one)
 #         -P GenerateBuildInfoScript.cmake
 # ==========================================================================
 
@@ -96,6 +100,9 @@ if(DEFINED python_executable AND python_executable AND
       )
       if(DEFINED target_binary_path AND EXISTS "${target_binary_path}")
         list(APPEND _py_cmd "--target-binary" "${target_binary_path}")
+      endif()
+      if(DEFINED build_config AND NOT "${build_config}" STREQUAL "")
+        list(APPEND _py_cmd "--build-type" "${build_config}")
       endif()
 
       execute_process(
