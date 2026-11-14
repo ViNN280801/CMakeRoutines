@@ -28,6 +28,11 @@
 #     [TOOLCHAIN_RUNTIME_RPATH <ON|OFF>]
 #   )
 #
+#   strip_default_optimization_flags([LANGUAGES <lang>...] [CONFIGS <config>...])
+#     removes the optimization level CMake puts into CMAKE_<LANG>_FLAGS_<CONFIG>
+#     (see its description below), so that the level of a target is the only one
+#     on its command line. Call it before the first add_subdirectory.
+#
 # Optimization LEVELS (controls flags for the Release build type):
 #   STANDARD   - O1 + x86-64 baseline; quick build, minimal opt (doc Level 1)
 #   PORTABLE   - O2 + x86-64 + generic; portable Release (doc Level 2, DEFAULT)
@@ -349,6 +354,160 @@ function(configure_optimization_level target)
 endfunction()
 
 # =============================================================================
+# Function: strip_default_optimization_flags
+# =============================================================================
+# CMake puts an optimization level into CMAKE_<LANG>_FLAGS_<CONFIG> of its own
+# (Release: -O3 for GCC and Clang, /O2 /Ob2 for MSVC; RelWithDebInfo: -O2 or
+# /O2 /Ob1; MinSizeRel: -Os or /O1 /Ob1; Debug: /Od /Ob0 on MSVC). The level of
+# configure_optimization_level comes after it on the command line and wins, but
+# the command line then carries two levels (and cl.exe warns D9025 for /O1 after
+# /O2). This removes the level from those variables, so the target's own level
+# is the only one.
+#
+#   strip_default_optimization_flags([LANGUAGES <lang>...] [CONFIGS <config>...])
+#
+#   LANGUAGES - default: C and CXX, as far as they are enabled
+#   CONFIGS   - default: Debug Release RelWithDebInfo MinSizeRel, the
+#               configurations configure_optimization_level has a level for.
+#               A configuration of your own (Profile, Checked, ...) is stripped
+#               only when named here, and a target then has no level in it:
+#               configure_optimization_level maps those four only.
+#
+# Removed: GCC, Clang, Intel on Linux -O -O0 -O1 -O2 -O3 -Os -Og -Oz -Ofast;
+# MSVC and clang-cl /Od /O1 /O2 /Ox (also with '-', and inside a combined
+# /O<letters> flag), /Ob<n>; clang-cl and Intel on Windows also the GNU
+# spellings and /clang:-O<n>; Intel /O0 /O3. Everything else stays: -DNDEBUG,
+# -march=..., -g, /Zi, /RTC1, and the user's own words.
+#
+# Scope. The result is a normal variable of the calling directory, set with
+# PARENT_SCOPE: it is seen by that directory and by every subdirectory added
+# after the call, and by nothing else. So:
+#   - call it from the top-level CMakeLists.txt, before the first
+#     add_subdirectory (CMake gives a subdirectory a copy of the variables when
+#     the subdirectory is added; a call after it does not reach it);
+#   - call it from a directory scope, not from inside another function;
+#   - a directory that sets CMAKE_<LANG>_FLAGS_<CONFIG> itself keeps its value;
+#   - the cache, and a value the user gave with -DCMAKE_CXX_FLAGS_RELEASE=...,
+#     are not changed: the variable shadows it, and keeps its other flags;
+#   - a project that embeds this one with add_subdirectory is not affected
+#     outside the embedded directory.
+#
+# Targets that configure_optimization_level is not called for lose the default
+# level in Release, RelWithDebInfo and MinSizeRel (they are built without one):
+# configure them, with the same LEVEL as the rest of the project.
+#
+# One STATUS line names what was removed. CMAKE_<LANG>_FLAGS (without a
+# configuration) is not touched.
+function(strip_default_optimization_flags)
+  cmake_parse_arguments(OPT_STRIP "" "" "LANGUAGES;CONFIGS" ${ARGN})
+  if(OPT_STRIP_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR
+      "OptimizationLevelConfig: strip_default_optimization_flags: unknown "
+      "argument(s) '${OPT_STRIP_UNPARSED_ARGUMENTS}' (expected LANGUAGES, CONFIGS)")
+  endif()
+
+  set(_languages ${OPT_STRIP_LANGUAGES})
+  if(NOT _languages)
+    foreach(_language IN ITEMS C CXX)
+      if(CMAKE_${_language}_COMPILER_LOADED)
+        list(APPEND _languages ${_language})
+      endif()
+    endforeach()
+  endif()
+
+  set(_configs ${OPT_STRIP_CONFIGS})
+  if(NOT _configs)
+    set(_configs Debug Release RelWithDebInfo MinSizeRel)
+  endif()
+  string(TOUPPER "${_configs}" _configs)
+  list(REMOVE_DUPLICATES _configs)
+
+  set(_report "")
+  foreach(_language IN LISTS _languages)
+    foreach(_config IN LISTS _configs)
+      set(_variable "CMAKE_${_language}_FLAGS_${_config}")
+      _opt_lvl_strip_flags("${${_variable}}" _stripped _removed)
+      if(NOT "${_removed}" STREQUAL "")
+        set(${_variable} "${_stripped}" PARENT_SCOPE)
+        list(APPEND _report "${_variable} (${_removed})")
+      endif()
+    endforeach()
+  endforeach()
+
+  if(_report)
+    string(REPLACE ";" ", " _report "${_report}")
+    message(STATUS
+      "OptimizationLevelConfig: removed the optimization level from ${_report}; "
+      "configure_optimization_level sets it for each target")
+  else()
+    message(STATUS
+      "OptimizationLevelConfig: no optimization level in the default flags, "
+      "nothing removed")
+  endif()
+endfunction()
+
+# <flags> without its optimization-level words: <out_flags> is the rest, joined
+# with single blanks, and <out_removed> the words (or parts of a combined MSVC
+# flag) that went, as a blank-separated string; empty when nothing went.
+function(_opt_lvl_strip_flags flags out_flags out_removed)
+  set(_id "${CMAKE_CXX_COMPILER_ID}")
+  if("${_id}" STREQUAL "")
+    set(_id "${CMAKE_C_COMPILER_ID}")
+  endif()
+  set(_gnu_spelling FALSE)
+  if(_id MATCHES "Clang" OR _id MATCHES "^Intel")
+    set(_gnu_spelling TRUE)
+  endif()
+
+  # A word is what a shell would take as one: text with "..." and '...' inside
+  # it (-DMSG="a -O2 b"). Blanks inside the quotes stay as they are; the words
+  # are joined with one blank.
+  string(REPLACE ";" "@OPT_LVL_SEMI@" _text "${flags}")
+  string(REGEX MATCHALL "([^ \t\"']|\"[^\"]*\"|'[^']*'|\"[^\"]*$|'[^']*$)+" _words "${_text}")
+  set(_kept "")
+  set(_removed "")
+  foreach(_word IN LISTS _words)
+    set(_keep "${_word}")
+    if(MSVC AND _id MATCHES "Clang" AND _word MATCHES "^/clang:-O([0-9]|s|g|z|fast)?$")
+      set(_keep "")
+    elseif(MSVC AND _gnu_spelling AND _word MATCHES "^-O([0-9]|s|g|z|fast)?$")
+      set(_keep "")
+    elseif(MSVC AND _word MATCHES "^([/-])O([A-Za-z0-9-]+)$")
+      # /O2 /Od /Ox /Ob<n>, and the combined forms (/Odi is /Od and /Oi).
+      set(_prefix "${CMAKE_MATCH_1}")
+      string(REGEX MATCHALL "b[0-9]|[A-Za-z0-9]-?" _letters "${CMAKE_MATCH_2}")
+      set(_rest "")
+      foreach(_letter IN LISTS _letters)
+        if(_letter MATCHES "^(d|x|1|2|b[0-9])$"
+            OR (_id MATCHES "^Intel" AND _letter MATCHES "^(0|3)$"))
+          continue()
+        endif()
+        string(APPEND _rest "${_letter}")
+      endforeach()
+      if("${_rest}" STREQUAL "")
+        set(_keep "")
+      elseif(NOT "${_prefix}O${_rest}" STREQUAL "${_word}")
+        set(_keep "${_prefix}O${_rest}")
+      endif()
+    elseif(NOT MSVC AND _word MATCHES "^-O([0-9]|s|g|z|fast)?$")
+      set(_keep "")
+    endif()
+    if(NOT "${_keep}" STREQUAL "${_word}")
+      list(APPEND _removed "${_word}")
+    endif()
+    if(NOT "${_keep}" STREQUAL "")
+      list(APPEND _kept "${_keep}")
+    endif()
+  endforeach()
+
+  string(REPLACE ";" " " _joined "${_kept}")
+  string(REPLACE "@OPT_LVL_SEMI@" ";" _joined "${_joined}")
+  string(REPLACE ";" " " _removed "${_removed}")
+  set(${out_flags} "${_joined}" PARENT_SCOPE)
+  set(${out_removed} "${_removed}" PARENT_SCOPE)
+endfunction()
+
+# =============================================================================
 # Internal: MSVC
 # =============================================================================
 function(_opt_lvl_msvc target level enable_lto debug_symbols
@@ -396,10 +555,16 @@ function(_opt_lvl_msvc target level enable_lto debug_symbols
     # doc Level 6 - RelWithDebInfo (debug-oriented optimization)
     # /O1:   minimal optimization: smaller code, preserves debuggability
     #        (doc allows /Od or /O1 - /O1 is more useful for profiling)
+    # /Ob1:  inline only what is marked inline. /O1 alone implies /Ob2; CMake's
+    #        own default for these two configurations is /Ob1 and stayed in
+    #        effect behind the level, so it is spelled out here (and in
+    #        MinSizeRel): the level is the same with or without
+    #        strip_default_optimization_flags.
     # /DNDEBUG: disable assert() in user code
     # Debug info (/Zi) is added separately by the debug_symbols block.
     # ----------------------------------------------------------------
     $<$<CONFIG:RelWithDebInfo>:/O1>
+    $<$<CONFIG:RelWithDebInfo>:/Ob1>
     $<$<CONFIG:RelWithDebInfo>:/DNDEBUG>
 
     # ----------------------------------------------------------------
@@ -409,6 +574,7 @@ function(_opt_lvl_msvc target level enable_lto debug_symbols
     # /GF: string pooling - remove duplicate string literals
     # ----------------------------------------------------------------
     $<$<CONFIG:MinSizeRel>:/O1>
+    $<$<CONFIG:MinSizeRel>:/Ob1>
     $<$<CONFIG:MinSizeRel>:/Os>
     $<$<CONFIG:MinSizeRel>:/Gy>
     $<$<CONFIG:MinSizeRel>:/GF>

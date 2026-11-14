@@ -48,6 +48,10 @@ _cmake_routines_add_case(sanitizers_clang_cl_wiring)
 _cmake_routines_add_case(optimization_debug_crt_gating)
 # --- Optimization regression (libc++ probe must compile a header) ---
 _cmake_routines_add_case(optimization_clang_libcxx_probe)
+# --- Optimization: the level of CMake's default flags is taken away ---
+_cmake_routines_add_case(optimization_strip_default_flags)
+_cmake_routines_add_fail_case(optimization_strip_default_flags_invalid
+  "argument\\(s\\) 'BOGUS'")
 
 # --- Module coverage ---
 _cmake_routines_add_case(sanitizer_profile_validate)

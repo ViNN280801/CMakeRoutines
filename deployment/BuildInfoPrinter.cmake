@@ -181,8 +181,25 @@ function(print_build_info)
   # ===========================================================================
   message(STATUS "Optimization:")
 
-  # Checking compilation level optimization
-  if(CMAKE_CXX_FLAGS_RELEASE MATCHES "-O[0-3]|/O[0-9]")
+  # Checking compilation level optimization: for a target, the last
+  # optimization flag of its flags and options in Release
+  # (utils/GenerateBuildInfo.cmake, get_applied_optimization_level). Without a
+  # target only the directory's CMAKE_CXX_FLAGS_RELEASE can be read (a level of
+  # -O0 or /Od is no optimization).
+  set(release_optimization_of_target FALSE)
+  if(BUILD_INFO_TARGET AND COMMAND get_applied_optimization_level)
+    if(TARGET ${BUILD_INFO_TARGET})
+      set(release_optimization_of_target TRUE)
+    endif()
+  endif()
+  if(release_optimization_of_target)
+    get_applied_optimization_level(${BUILD_INFO_TARGET} Release release_optimization)
+    if(release_optimization)
+      message(STATUS "  Release Optimization: ${release_optimization} (${BUILD_INFO_TARGET})")
+    else()
+      message(STATUS "  Release Optimization: Not explicitly set (${BUILD_INFO_TARGET})")
+    endif()
+  elseif(CMAKE_CXX_FLAGS_RELEASE MATCHES "(^| )(-O[1-3sgz]?|-Ofast|/O[12x])( |$)")
     message(STATUS "  Release Optimization: Enabled")
   else()
     message(STATUS "  Release Optimization: Not explicitly set")

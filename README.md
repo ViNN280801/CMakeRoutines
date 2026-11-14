@@ -138,6 +138,24 @@ C++20 modules support configuration.
 
 ### Optimizations (`optimizations/`)
 
+#### `OptimizationLevelConfig.cmake`
+
+The "how fast" axis of a target: optimization level, architecture baseline, LTO, PGO, debug symbols.
+
+**Functions:**
+
+- `configure_optimization_level(<target> [LEVEL <PORTABLE|STANDARD|AGGRESSIVE|MAXIMUM|MINSIZE>] [ENABLE_LTO <ON|OFF>] [DEBUG_SYMBOLS <ON|OFF>] ...)`: the per-target flags (see the header of the module)
+- `strip_default_optimization_flags([LANGUAGES <lang>...] [CONFIGS <config>...])`: removes the optimization level that CMake puts into `CMAKE_<LANG>_FLAGS_<CONFIG>` (`-O3`, `/O2 /Ob2`, ...), so the level of `configure_optimization_level` is the only one on a command line (without the call a configured target has CMake's level first and its own after it, and cl.exe warns D9025 for `/O1` after `/O2`)
+
+**`strip_default_optimization_flags`:**
+
+- Removes only the level: `-O*` for GCC, Clang and Intel; `/Od /O1 /O2 /Ox` and `/Ob<n>` for MSVC and clang-cl. `-DNDEBUG`, `-march=...`, `-g`, `/Zi` and the other words of the user stay (a word in quotes is one word), also in a value given with `-DCMAKE_CXX_FLAGS_RELEASE=...`; the cache is not changed.
+- Configurations: Debug, Release, RelWithDebInfo and MinSizeRel, the ones `configure_optimization_level` has a level for. A configuration of your own (`Profile`, ...) keeps CMake's level unless it is named in `CONFIGS`, and a target then has no level in it.
+- `configure_optimization_level` writes `/Ob1` for RelWithDebInfo and MinSizeRel on MSVC and clang-cl: CMake's own `/Ob1` of those two stayed in effect behind the level's `/O1` and now goes with the default, so the inlining is the same with or without the call.
+- Scope: it sets normal variables of the calling directory, which a subdirectory gets when it is added. Call it from the top-level `CMakeLists.txt` before the first `add_subdirectory`; a subdirectory added earlier, or one that sets its own flags, keeps its value. A project that embeds yours with `add_subdirectory` is not affected outside the embedded directory.
+- A target that `configure_optimization_level` is not called for has no optimization level in Release, RelWithDebInfo and MinSizeRel after the call: configure it as well, with the same `LEVEL`.
+- One STATUS line says what was removed. `CMAKE_<LANG>_FLAGS` (no configuration) is not touched.
+
 #### `HardwareOptimization.cmake`
 
 Hardware-specific optimization configuration.
