@@ -555,7 +555,8 @@ Build information generation.
 
 **Functions:**
 
-- `generate_build_info([OUTPUT_FILE <file>] [INCLUDE_GIT_INFO <ON|OFF>] ...)`
+- `generate_build_info_file(<target> <output_file>)` writes a report with Python 3.8+ (txt, json, yaml or ini) or a native text report with the `.txt` extension.
+- `save_target_properties(<target> <properties_file>)` saves the target settings for a post-build report.
 - `get_applied_optimization_level(<target> <config> <out_var> [LANGUAGE <C|CXX>])`: the last optimization flag (`-O2`, `/O2`, ...) of the directory's `CMAKE_<LANG>_FLAGS` and `CMAKE_<LANG>_FLAGS_<CONFIG>`, the target's compile options and the interface options of the targets it links, taken in the order CMake builds the command line (depth first, repeated options once). A trailing `?` (`-O3?`) says that something that could not be evaluated may carry a later one: a generator expression such as `$<TARGET_PROPERTY>` that names a flag, a link item of that kind, an expression that is never closed. The language is the target's: CXX when it has C++ sources, else C
 - `get_applied_optimization_levels(<target> <out_var> [<config>...])`: the same for every configuration, as `<config>=<flag>` items (`<config> (C)=<flag>` for the C sources of a mixed target). Each call includes changes to transitive dependencies. Duplicate options are removed before splitting `SHELL:` groups
 
@@ -571,17 +572,7 @@ Read when called: CMake builds with the value a directory has when its `CMakeLis
 
 #### `GenerateBuildInfoScript.cmake`
 
-Build information script generation.
-
-**Functions:**
-
-- `generate_build_info_script([OUTPUT_FILE <file>] ...)`
-
-**Features:**
-
-- Build script generation
-- Cross-platform script support
-- Build metadata extraction
+Run with `cmake -Dtarget_name=<target> -Doutput_file=<report> -Dtarget_properties_file=<properties_file> -Dtarget_binary_path=$<TARGET_FILE:target> -Dbuild_config=$<CONFIG> -P GenerateBuildInfoScript.cmake` in a post-build command. Pass `-Dpython_executable=${GBINFO_PYTHON_EXECUTABLE}` and `-Dbuild_info_format=<format>` to use the Python writer. Without an explicit configuration the script can match a unique target path recorded by a multi-config generator. If a text fallback would leave a stale structured report in place, the script fails so it cannot be packaged as current.
 
 #### `RecursiveSourceCollection.cmake`
 
