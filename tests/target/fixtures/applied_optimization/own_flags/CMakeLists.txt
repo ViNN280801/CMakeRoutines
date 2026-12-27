@@ -22,3 +22,11 @@ expect_applied_optimization(ao_direct Release "-O1")
 expect_applied_optimization(ao_conditional Release "-O1")
 expect_applied_optimization(ao_plain Release "-O1")
 expect_applied_optimization(ao_system Release "-O2")
+
+# A link added here resolves imports here even for a target of the parent.
+# Visit an interface first to exercise restoration of the link scope.
+add_library(ao_cross_interface INTERFACE)
+target_link_libraries(ao_cross_interface INTERFACE m)
+target_link_libraries(ao_cross_plain PRIVATE ao_cross_interface ao_local_pkg)
+target_link_libraries(ao_cross_system PRIVATE m)
+expect_applied_optimization(ao_cross_plain Release "-O1")
