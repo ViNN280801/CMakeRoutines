@@ -432,6 +432,18 @@ add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../fixtures/applied_optimization/inh
 set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
 expect_applied_optimization(ao_own_flags Release "-O1")
 expect_applied_optimization(ao_inherited Release "-O3")
+set(_ao_context "${CMAKE_CURRENT_BINARY_DIR}/_ct_own_context.json")
+target_link_libraries(ao_own_flags PRIVATE ao_i_a)
+_gbinfo_write_context_json(ao_own_flags "${_ao_context}")
+file(READ "${_ao_context}" _ao_json)
+_ct_increment()
+if(NOT _ao_json MATCHES "\"cxx_flags_release\": \"-O1 -DNDEBUG\"")
+  _ct_fail("context uses the flags of the caller instead of the target's directory")
+endif()
+_ct_increment()
+if(NOT _ao_json MATCHES "\"target_link_libraries\": \\[\"ao_i_a\"\\]")
+  _ct_fail("context includes directory markers in the link libraries")
+endif()
 # The answer for the asking directory is its value now. A build uses the value
 # the directory has when its CMakeLists.txt ends, so the functions are called
 # after the last change to the flags (that is why no target of this directory
