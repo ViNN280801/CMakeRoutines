@@ -1,5 +1,6 @@
 """Focused checks for the Build Info collectors and serializers."""
 
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,32 @@ class ReportTests(unittest.TestCase):
             git = info.collect_git_info(source)
         self.assertEqual(git["origin_url"], "https://example.invalid/repo.git")
         self.assertEqual(git["commit_hash"], "unknown")
+
+    def test_binary_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "sample"
+            content = b"a" * 1536
+            binary.write_bytes(content)
+            report = info.collect_binary_info(str(binary))
+            self.assertEqual(report["size_human"], "1.5 KB")
+            self.assertEqual(report["sha256"], hashlib.sha256(content).hexdigest())
+            self.assertEqual(report["sha512"], hashlib.sha512(content).hexdigest())
+            self.assertFalse(info.collect_binary_info(directory)["available"])
+
+    def test_text_matches_last_configuration_directory(self):
+        config = info._infer_build_type_from_binary_path("Release/out/debug/app")
+        self.assertEqual(config, "Debug")
+        report = {
+            "cmake": {"build_type": "debug"},
+            "optimization": {"applied": {"Debug": "-O0", "Debug (C)": "-O1", "Release": "-O2"}},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.txt"
+            info.write_txt(report, str(output))
+            text = output.read_text(encoding="utf-8")
+        self.assertIn("Applied Level (Debug)", text)
+        self.assertIn("Applied Level (Debug (C))", text)
+        self.assertNotIn("Applied Level (Release)", text)
 
 
 if __name__ == "__main__":
