@@ -567,7 +567,7 @@ Read when called: CMake builds with the value a directory has when its `CMakeLis
 - Git information integration
 - Version information embedding
 - Build configuration details
-- The reported optimization level is read from the flags and options, not guessed from the build type: `optimization.applied` in the report (one entry per configuration of a multi-config generator), next to `optimization.level`, the name of the level a project chose. The POST_BUILD script takes `-Dbuild_config=<config>` (`$<CONFIG>`) to report one configuration
+- `optimization.level` and `optimization.lto_enabled` record the project's requested profile and LTO setting. For instance, PORTABLE ignores an LTO request. `optimization.applied` reports the optimization flags of the target for each configuration. The POST_BUILD script accepts `-Dbuild_config=<config>` (`$<CONFIG>`) to report one configuration.
 
 #### `GenerateBuildInfoScript.cmake`
 
