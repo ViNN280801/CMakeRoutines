@@ -706,47 +706,22 @@ def write_yaml(report: Dict[str, Any], outfile: str) -> None:
 
 
 def _yaml_fallback(data: Any, level: int = 0) -> str:
-    """Minimal YAML serializer that handles dict / list / scalars."""
+    """Emit block YAML with JSON-escaped scalars and empty containers."""
     pad = "  " * level
-    lines: List[str] = []
-
+    if not data or not isinstance(data, (dict, list)):
+        return f"{pad}{json.dumps(data, ensure_ascii=False)}\n"
     if isinstance(data, dict):
-        for key, value in data.items():
-            safe_key = str(key)
-            if isinstance(value, dict) and value:
-                lines.append(f"{pad}{safe_key}:")
-                lines.append(_yaml_fallback(value, level + 1))
-            elif isinstance(value, list) and value:
-                lines.append(f"{pad}{safe_key}:")
-                lines.append(_yaml_fallback(value, level + 1))
-            elif isinstance(value, bool):
-                lines.append(f"{pad}{safe_key}: {'true' if value else 'false'}")
-            elif value is None:
-                lines.append(f"{pad}{safe_key}: null")
-            elif isinstance(value, (int, float)):
-                lines.append(f"{pad}{safe_key}: {value}")
-            else:
-                esc = str(value).replace("\\", "\\\\").replace('"', '\\"')
-                lines.append(f'{pad}{safe_key}: "{esc}"')
-    elif isinstance(data, list):
-        for item in data:
-            if isinstance(item, (dict, list)):
-                first, *rest = _yaml_fallback(item, level + 1).splitlines(keepends=True)
-                lines.append(f"{pad}- {first.lstrip()}")
-                lines.extend(rest)
-            elif isinstance(item, bool):
-                lines.append(f"{pad}- {'true' if item else 'false'}")
-            elif item is None:
-                lines.append(f"{pad}- null")
-            elif isinstance(item, (int, float)):
-                lines.append(f"{pad}- {item}")
-            else:
-                esc = str(item).replace("\\", "\\\\").replace('"', '\\"')
-                lines.append(f'{pad}- "{esc}"')
+        entries = ((json.dumps(str(k), ensure_ascii=False) + ":", v) for k, v in data.items())
     else:
-        lines.append(f"{pad}{data}")
-
-    return "\n".join(lines) + "\n"
+        entries = (("-", v) for v in data)
+    lines = []
+    for label, value in entries:
+        if isinstance(value, (dict, list)) and value:
+            lines.append(f"{pad}{label}\n")
+            lines.append(_yaml_fallback(value, level + 1))
+        else:
+            lines.append(f"{pad}{label} {json.dumps(value, ensure_ascii=False)}\n")
+    return "".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -765,37 +740,36 @@ def write_ini(report: Dict[str, Any], outfile: str) -> None:
     def _flatten(section: str, data: Any) -> None:
         """Recursively flatten nested dicts into INI sections."""
         if isinstance(data, dict):
-            # Truncate section name to configparser safe length
-            sec = section[:60]
+            sec = section
             if not cfg.has_section(sec):
                 cfg.add_section(sec)
             for key, value in data.items():
                 if isinstance(value, dict):
                     _flatten(f"{section}.{key}", value)
                 elif isinstance(value, list):
-                    items_sec = f"{section}.{key}"[:60]
+                    items_sec = f"{section}.{key}"
                     if not cfg.has_section(items_sec):
                         cfg.add_section(items_sec)
                     for idx, item in enumerate(value):
                         if isinstance(item, dict):
                             _flatten(f"{section}.{key}[{idx}]", item)
                         else:
-                            cfg.set(items_sec, f"item_{idx}", _sanitize(item)[:1000])
+                            cfg.set(items_sec, f"item_{idx}", _sanitize(item))
                 elif isinstance(value, bool):
-                    cfg.set(sec, str(key)[:60], "true" if value else "false")
+                    cfg.set(sec, str(key), "true" if value else "false")
                 elif value is None:
-                    cfg.set(sec, str(key)[:60], "")
+                    cfg.set(sec, str(key), "")
                 else:
-                    cfg.set(sec, str(key)[:60], _sanitize(value)[:1000])
+                    cfg.set(sec, str(key), _sanitize(value))
         elif isinstance(data, list):
-            sec = section[:60]
+            sec = section
             if not cfg.has_section(sec):
                 cfg.add_section(sec)
             for idx, item in enumerate(data):
                 if isinstance(item, dict):
                     _flatten(f"{section}[{idx}]", item)
                 else:
-                    cfg.set(sec, f"item_{idx}", _sanitize(item)[:1000])
+                    cfg.set(sec, f"item_{idx}", _sanitize(item))
 
     for top_key, top_val in report.items():
         _flatten(top_key, top_val)
