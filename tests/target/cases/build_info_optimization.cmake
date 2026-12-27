@@ -247,6 +247,45 @@ else()
   endfunction()
   _bio_check_snapshot()
 
+  # Simulate a completed link, then configure again without another link.
+  function(_bio_check_reconfigure)
+    new_test_target(t)
+    set(BUILD_INFO_FORMAT json)
+    set(CMAKE_BUILD_TYPE Release)
+    set(_props "${_bio_tmp}/built.cmake")
+    set(_report "${_bio_tmp}/built.json")
+    set(_binary "${_bio_tmp}/custom name.a")
+    save_target_properties(${t} "${_props}")
+    generate_build_info_file(${t} "${_report}")
+    file(WRITE "${_binary}" "a built archive")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-Dtarget_name=${t}"
+      "-Doutput_file=${_report}" "-Dtarget_properties_file=${_props}"
+      "-Dtarget_binary_path=${_binary}" "-Dpython_executable=${GBINFO_PYTHON_EXECUTABLE}"
+      -Dbuild_info_format=json -Dbuild_config=Release
+      -P "${_module_root}/utils/GenerateBuildInfoScript.cmake"
+      RESULT_VARIABLE _rc OUTPUT_QUIET ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+      _ct_fail("post-build report failed: ${_err}")
+    endif()
+    generate_build_info_file(${t} "${_report}")
+    file(READ "${_report}" _text)
+    file(SHA256 "${_binary}" _sha)
+    _ct_increment()
+    if(NOT _text MATCHES "${_sha}")
+      _ct_fail("reconfigure lost the built binary")
+    endif()
+    target_compile_definitions(${t} PRIVATE CHANGED_CONTEXT)
+    generate_build_info_file(${t} "${_report}")
+    file(READ "${_report}" _text)
+    _ct_increment()
+    if(_text MATCHES "${_sha}" OR NOT _text MATCHES "CHANGED_CONTEXT")
+      _ct_fail("changed context was attributed to the previous binary")
+    endif()
+  endfunction()
+  if(GBINFO_PYTHON_EXECUTABLE)
+    _bio_check_reconfigure()
+  endif()
+
   # A target nobody configured is built with the default of its directory.
   new_test_target(t)
   if(MSVC)
