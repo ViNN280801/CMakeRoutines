@@ -79,7 +79,11 @@ file(WRITE "${_dir}/saved.cmake"
   "set(TARGET_TYPE STATIC_LIBRARY)\n"
   "set(CMAKE_BINARY_DIR [==[${_dir}]==])\n"
   "set(CMAKE_CONFIGURATION_TYPES Debug Release)\n"
-  "set(APPLIED_OPTIMIZATION Debug=-O0 Release=-O2)\n")
+  "set(INTERPROCEDURAL_OPTIMIZATION ON)\n"
+  "set(INTERPROCEDURAL_OPTIMIZATION_DEBUG OFF)\n"
+  "set(APPLIED_OPTIMIZATION Debug=-O0 Release=-O2)\n"
+  "set(COMPILE_OPTIONS [=[$<$<CONFIG:Release>:-flto;-march=native;-mavx2;-fprofile-use>]=])\n"
+  "set(LINK_OPTIONS [=[$<$<CONFIG:Release>:-flto>]=])\n")
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -Dtarget_name=probe -Doutput_file=report.v2.json
     -Dbuild_info_format=json "-Dtarget_properties_file=${_dir}/saved.cmake"
@@ -96,6 +100,10 @@ file(SHA512 "${_binary}" _sha512)
 if(NOT _text MATCHES "Optimization Level: -O0\n" OR NOT _text MATCHES "Build Type: +Debug\n"
     OR NOT _text MATCHES "${_sha256}" OR NOT _text MATCHES "${_sha512}")
   message(FATAL_ERROR "the native report does not describe the selected binary")
+endif()
+
+if(_text MATCHES "LTO: +Yes|PGO: +Yes|Native Tuning: +Yes|CPU Features: +AVX2")
+  message(FATAL_ERROR "Release-only options leaked into a Debug report")
 endif()
 
 # A fallback must not let packaging silently pick up a stale JSON report.
