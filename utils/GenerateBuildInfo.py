@@ -70,45 +70,14 @@ def _run(cmd: List[str], cwd: Optional[str] = None, timeout: int = 8) -> str:
         return ""
 
 
-def _file_sha256(path: str) -> str:
-    """Return hex SHA-256 digest of *path*, or '' if unavailable."""
-    try:
-        h = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(65536), b""):
-                h.update(chunk)
-        return h.hexdigest()
-    except Exception:
-        return ""
-
-
-def _file_sha512(path: str) -> str:
-    """Return hex SHA-512 digest of *path*, or '' if unavailable."""
-    try:
-        h = hashlib.sha512()
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(65536), b""):
-                h.update(chunk)
-        return h.hexdigest()
-    except Exception:
-        return ""
-
-
-def _file_size(path: str) -> int:
-    """Return file size in bytes, or 0 if unavailable."""
-    try:
-        return Path(path).stat().st_size
-    except Exception:
-        return 0
-
-
 def _human_size(n: int) -> str:
     """Format *n* bytes as a human-readable string."""
+    size = float(n)
     for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024:
-            return f"{n:.1f} {unit}"
-        n //= 1024  # type: ignore[assignment]
-    return f"{n:.1f} TB"
+        if size < 1024:
+            return f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
 
 
 def _env(key: str, default: str = "") -> str:
@@ -121,10 +90,11 @@ def _infer_build_type_from_binary_path(binary_path: str) -> str:
     """
     if not binary_path:
         return ""
-    path_n = binary_path.replace("\\", "/")
-    for cfg in ("Release", "Debug", "RelWithDebInfo", "MinSizeRel"):
-        if f"/{cfg}/" in path_n:
-            return cfg
+    configs = ("Debug", "Release", "RelWithDebInfo", "MinSizeRel")
+    for part in reversed(binary_path.replace("\\", "/").split("/")[:-1]):
+        for cfg in configs:
+            if part.casefold() == cfg.casefold():
+                return cfg
     return ""
 
 
@@ -500,44 +470,53 @@ def collect_env_tools() -> Dict[str, Any]:
 
 def collect_binary_info(binary_path: Optional[str]) -> Dict[str, Any]:
     """Return size, hashes, and timestamp for the compiled binary."""
-    if not binary_path or not Path(binary_path).exists():
-        return {"available": False, "path": binary_path or "(not provided)"}
+    unavailable = {"available": False, "path": binary_path or "(not provided)"}
+    if not binary_path or not Path(binary_path).is_file():
+        return unavailable
 
-    size = _file_size(binary_path)
+    # Read both hashes and the format hint from the same open file.
+    sha256 = hashlib.sha256()
+    sha512 = hashlib.sha512()
+    try:
+        with open(binary_path, "rb") as stream:
+            stat = os.fstat(stream.fileno())
+            magic = b""
+            for chunk in iter(lambda: stream.read(65536), b""):
+                if not magic:
+                    magic = chunk[:4]
+                sha256.update(chunk)
+                sha512.update(chunk)
+    except OSError:
+        return unavailable
+
     info: Dict[str, Any] = {
         "available": True,
         "path": binary_path,
-        "size_bytes": size,
-        "size_human": _human_size(size),
-        "sha256": _file_sha256(binary_path),
-        "sha512": _file_sha512(binary_path),
+        "size_bytes": stat.st_size,
+        "size_human": _human_size(stat.st_size),
+        "sha256": sha256.hexdigest(),
+        "sha512": sha512.hexdigest(),
     }
 
     try:
-        mtime = Path(binary_path).stat().st_mtime
-        info["modified_at"] = datetime.datetime.fromtimestamp(mtime).isoformat()
-    except Exception:
+        info["modified_at"] = datetime.datetime.fromtimestamp(stat.st_mtime).isoformat()
+    except (OSError, OverflowError, ValueError):
         pass
 
     # PE/ELF/Mach-O format hint
-    try:
-        with open(binary_path, "rb") as fh:
-            magic = fh.read(4)
-        if magic[:2] == b"MZ":
-            info["format"] = "PE (Windows)"
-        elif magic == b"\x7fELF":
-            info["format"] = "ELF (Linux/Unix)"
-        elif magic[:4] in (
-            b"\xfe\xed\xfa\xce",
-            b"\xfe\xed\xfa\xcf",
-            b"\xce\xfa\xed\xfe",
-            b"\xcf\xfa\xed\xfe",
-        ):
-            info["format"] = "Mach-O (macOS)"
-        else:
-            info["format"] = "unknown"
-    except Exception:
-        pass
+    if magic[:2] == b"MZ":
+        info["format"] = "PE (Windows)"
+    elif magic == b"\x7fELF":
+        info["format"] = "ELF (Linux/Unix)"
+    elif magic[:4] in (
+        b"\xfe\xed\xfa\xce",
+        b"\xfe\xed\xfa\xcf",
+        b"\xce\xfa\xed\xfe",
+        b"\xcf\xfa\xed\xfe",
+    ):
+        info["format"] = "Mach-O (macOS)"
+    else:
+        info["format"] = "unknown"
 
     return info
 
@@ -974,10 +953,12 @@ def write_txt(report: Dict[str, Any], outfile: str) -> None:
     built = (report.get("cmake", {}).get("build_type") or "").strip()
     if built:
         # a multi-config report of one binary: the configuration it was built in
-        only = {
-            k: v for k, v in applied.items() if k == built or k.startswith(built + " (")
+        built = built.casefold()
+        applied = {
+            key: value
+            for key, value in applied.items()
+            if key.casefold() in (built, built + " (c)", built + " (cxx)")
         }
-        applied = only or applied
     for config, flag in applied.items():
         row(f"Applied Level ({config})", flag or "(none, compiler default)")
     row("LTO", opt.get("lto_enabled"))
