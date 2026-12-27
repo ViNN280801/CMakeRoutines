@@ -1168,6 +1168,25 @@ function(_gbinfo_target_languages target_name out_var)
     set(${out_var} "${_languages}" PARENT_SCOPE)
 endfunction()
 
+# A plain link item may name an import local to the directory that owns
+# this link or one of its parents. Only those directories see its options.
+# CMake before 3.21 cannot enumerate imports to distinguish them from -lfoo.
+function(_gbinfo_hidden_import owner name out_var)
+    set(${out_var} FALSE PARENT_SCOPE)
+    if(CMAKE_VERSION VERSION_LESS "3.21")
+        return()
+    endif()
+    _gbinfo_target_directory("${owner}" _dir)
+    while(_dir AND NOT _dir STREQUAL CMAKE_CURRENT_BINARY_DIR AND NOT _dir STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        get_directory_property(_imports DIRECTORY "${_dir}" IMPORTED_TARGETS)
+        if("${name}" IN_LIST _imports)
+            set(${out_var} TRUE PARENT_SCOPE)
+            return()
+        endif()
+        get_directory_property(_dir DIRECTORY "${_dir}" PARENT_DIRECTORY)
+    endwhile()
+endfunction()
+
 # _gbinfo_interface_options(<target> <config> <lang> <out_options> <out_unknown>)
 #
 # The INTERFACE_COMPILE_OPTIONS of the targets <target> links, in the order
@@ -1192,10 +1211,18 @@ function(_gbinfo_interface_options target_name config lang out_options out_unkno
         set(_unknown TRUE)
     endif()
     set(_keyword "")
+    set(_owner "${target_name}")
+    set(_depth 0)
     while(TRUE)
         list(LENGTH _queue _n_queue)
         if(_n_queue EQUAL 0)
-            break()
+            if(_depth EQUAL 0)
+                break()
+            endif()
+            set(_owner "${_owner_${_depth}}")
+            set(_queue "${_siblings_${_depth}}")
+            math(EXPR _depth "${_depth} - 1")
+            continue()
         endif()
         list(GET _queue 0 _item)
         list(REMOVE_AT _queue 0)
@@ -1232,14 +1259,17 @@ function(_gbinfo_interface_options target_name config lang out_options out_unkno
             continue()
         endif()
 
-        set(_children "")
         foreach(_name IN LISTS _names)
             if(NOT TARGET "${_name}")
-                # A namespaced library denotes a target (CMP0028). A
-                # directory-local import can be invisible to the caller.
-                # Ignore CMake's ::@ directory markers and plain libraries.
+                # A namespaced library denotes a target (CMP0028). Ignore
+                # CMake's ::@ markers, flags and ordinary system libraries.
                 if(_name MATCHES "^[^:]+::")
                     set(_unknown TRUE)
+                elseif(_name MATCHES "^[A-Za-z0-9_.+][A-Za-z0-9_.+-]*$")
+                    _gbinfo_hidden_import("${_owner}" "${_name}" _hidden)
+                    if(_hidden)
+                        set(_unknown TRUE)
+                    endif()
                 endif()
                 continue()
             endif()
@@ -1262,11 +1292,15 @@ function(_gbinfo_interface_options target_name config lang out_options out_unkno
                 if(NOT "${_dep_open}" STREQUAL "")
                     set(_unknown TRUE)
                 endif()
-                list(APPEND _children ${_dep_items})
+                # Descend before visiting the next sibling. Each interface
+                # has its own directory in which to resolve plain imports.
+                math(EXPR _depth "${_depth} + 1")
+                set(_owner_${_depth} "${_owner}")
+                set(_siblings_${_depth} "${_queue}")
+                set(_owner "${_name}")
+                set(_queue "${_dep_items}")
             endif()
         endforeach()
-        # Depth first: the libraries of this one come before the next sibling.
-        set(_queue ${_children} ${_queue})
     endwhile()
     set(${out_options} "${_raw}" PARENT_SCOPE)
     set(${out_unknown} "${_unknown}" PARENT_SCOPE)
