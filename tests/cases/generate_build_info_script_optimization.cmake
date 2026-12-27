@@ -49,6 +49,14 @@ function(_run_script_config name build_config saved_lines expected)
     message(FATAL_ERROR
       "${name}: Optimization Level '${CMAKE_MATCH_1}', expected '${expected}'")
   endif()
+  if(_text MATCHES "Known Issues: +None|Tested (Distributions|Windows Versions):|Stripped: +Yes"
+      OR _text MATCHES "64-bit (LSB|PE)|Required DLLs:|RUNPATH: +.*not set|Stack Canary: +No"
+      OR _text MATCHES "C Standard: +C11|C[+][+] Standard: +C[+][+]20|Reproducible Build: +No")
+    message(FATAL_ERROR "${name}: native report claims unmeasured properties")
+  endif()
+  if(NOT _text MATCHES "Security Features: +.*not inspected" OR NOT _text MATCHES "Compatibility: +.*not tested")
+    message(FATAL_ERROR "${name}: missing scope of native checks")
+  endif()
   if(build_config AND NOT _text MATCHES "Build Type: +${build_config}\n")
     message(FATAL_ERROR "${name}: the build type does not match the built configuration")
   endif()
