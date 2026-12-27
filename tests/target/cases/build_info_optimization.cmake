@@ -157,6 +157,36 @@ else()
   _bio_expect_saved(PORTABLE "${_bio_flag_portable}")
   _bio_expect_saved(STANDARD "${_bio_flag_standard}")
 
+  # The fifth argument has spaces. Wrap the line after that whole argument,
+  # and keep quotes and backslashes through the saved properties file.
+  function(_bio_check_compiler_flags)
+    new_test_target(t)
+    set(CMAKE_BUILD_TYPE Release)
+    set(GBINFO_PYTHON_EXECUTABLE "")
+    target_compile_options(${t} PRIVATE
+      "$<$<CONFIG:Release>:-DA;-DB;-DC;-DD;-Iinclude files>"
+      "$<$<CONFIG:Debug>:-DDEBUG_ONLY>")
+    target_compile_definitions(${t} PRIVATE [=[TITLE="two words"]=] [=[PATH_TEXT=a\b]=])
+    set(_props "${_bio_tmp}/flags.cmake")
+    set(_report "${_bio_tmp}/flags.txt")
+    save_target_properties(${t} "${_props}")
+    get_compiler_flags(${t} _live)
+    include("${_props}")
+    get_compiler_flags(saved_probe _saved)
+    _ct_increment()
+    if(NOT "${_live}" STREQUAL "${_saved}")
+      _ct_fail("saved compiler flags '${_saved}' differ from '${_live}'")
+    endif()
+    generate_build_info_file(${t} "${_report}")
+    file(READ "${_report}" _text)
+    string(FIND "${_text}" "Compiler Flags:  -DA -DB -DC -DD \"-Iinclude files\"\n                 " _at)
+    _ct_increment()
+    if(_at LESS 0)
+      _ct_fail("the native report split or dropped a compiler argument")
+    endif()
+  endfunction()
+  _bio_check_compiler_flags()
+
   # A target nobody configured is built with the default of its directory.
   new_test_target(t)
   if(MSVC)
