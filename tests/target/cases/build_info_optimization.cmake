@@ -117,6 +117,36 @@ else()
   _bio_expect_context(PORTABLE "${_bio_flag_portable}")
   _bio_expect_context(STANDARD "${_bio_flag_standard}")
 
+  # A subproject can report its own options even when the parent supplies
+  # defaults for other targets. Each omitted option keeps its old lookup.
+  function(_bio_expect_summary target level lto)
+    set(_ctx "${_bio_tmp}/summary.json")
+    _gbinfo_write_context_json("${target}" "${_ctx}" ${ARGN})
+    file(READ "${_ctx}" _json)
+    _ct_increment()
+    if(NOT _json MATCHES "\"opt_level\": \"${level}\""
+       OR NOT _json MATCHES "\"lto_enabled\": \"${lto}\"")
+      _ct_fail("expected optimization '${level}' and LTO '${lto}' for '${ARGN}'")
+    endif()
+  endfunction()
+
+  function(_bio_check_summary)
+    new_test_target(t)
+    set(OPTIMIZATION_LEVEL Standard)
+    set(ENABLE_LTO OFF)
+    _bio_expect_summary(${t} Standard OFF)
+    set(OPT_LEVEL MinSize)
+    _bio_expect_summary(${t} MinSize OFF)
+    set(DCHANNEL_OPTIMIZATION_LEVEL Aggressive)
+    set(DCHANNEL_ENABLE_LTO ON)
+    _bio_expect_summary(${t} Aggressive ON)
+    _bio_expect_summary(${t} Portable ON OPTIMIZATION_LEVEL Portable)
+    _bio_expect_summary(${t} Aggressive OFF ENABLE_LTO OFF)
+    _bio_expect_summary(${t} Portable OFF OPTIMIZATION_LEVEL Portable ENABLE_LTO OFF)
+    _bio_expect_summary(${t} Aggressive ON)
+  endfunction()
+  _bio_check_summary()
+
   # The level of each LEVEL in each configuration, with this compiler's own
   # CMAKE_CXX_FLAGS_<CONFIG> defaults still in place.
   foreach(_bio_level IN ITEMS PORTABLE STANDARD AGGRESSIVE MAXIMUM MINSIZE)
