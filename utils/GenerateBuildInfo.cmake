@@ -1421,138 +1421,89 @@ function(get_applied_optimization_levels target_name out_var)
     set(${out_var} "${_pairs}" PARENT_SCOPE)
 endfunction()
 
-# Function to get compiler flags as string (formatted for multi-line output)
-# Filters flags to show only those relevant to current build configuration
-function(get_compiler_flags target_name flags_var)
-    if(DEFINED COMPILE_OPTIONS)
-        set(compile_options "${COMPILE_OPTIONS}")
+# Quote one argument for the text report. Literal quotes belong to the
+# argument (a string-valued macro, for example) and must survive parsing.
+function(_gbinfo_quote_compiler_argument value out_var)
+    if(value MATCHES "[ \t;\"'\\\\]")
+        if(MSVC)
+            # Windows doubles runs of backslashes before a quote, including
+            # the closing quote. Other backslashes in a path stay as written.
+            string(REGEX REPLACE [=[(\\*)"]=] [=[\1\1\\"]=] value "${value}")
+            string(REGEX REPLACE [=[(\\+)$]=] [=[\1\1]=] value "${value}")
+        else()
+            string(REPLACE "\\" "\\\\" value "${value}")
+            string(REPLACE "\"" "\\\"" value "${value}")
+        endif()
+        set(value "\"${value}\"")
+    endif()
+    set(${out_var} "${value}" PARENT_SCOPE)
+endfunction()
+
+# Evaluate whole CMake list items before formatting. A space inside an
+# option belongs to that argument. Only SHELL: groups need shell parsing.
+function(_gbinfo_format_compiler_flags target_name flags_var per_line)
+    if(NOT TARGET "${target_name}" AND DEFINED build_config AND NOT "${build_config}" STREQUAL "")
+        set(_config "${build_config}")
+    elseif(CMAKE_BUILD_TYPE)
+        set(_config "${CMAKE_BUILD_TYPE}")
     else()
-        safe_get_target_property(${target_name} COMPILE_OPTIONS compile_options)
+        set(_config Release)
     endif()
-    safe_get_target_property(${target_name} COMPILE_DEFINITIONS compile_defs)
-
-    # Get current build type
-    if(CMAKE_BUILD_TYPE)
-        set(current_config "${CMAKE_BUILD_TYPE}")
+    if(TARGET "${target_name}")
+        _gbinfo_target_languages("${target_name}" _languages)
+        list(GET _languages 0 _lang)
+    elseif(GBINFO_COMPILE_LANGUAGE)
+        set(_lang "${GBINFO_COMPILE_LANGUAGE}")
     else()
-        # For multi-config generators, default to Release
-        set(current_config "Release")
+        set(_lang CXX)
     endif()
 
-    set(flags_list)
-
-    # Add compile options, filtering by current configuration
-    if(compile_options AND NOT compile_options STREQUAL "compile_options-NOTFOUND")
-        foreach(opt ${compile_options})
-            set(processed FALSE)
-
-            # Check if this is a nested generator expression: $<$<CONFIG:Release>:-O3>
-            if(opt MATCHES "\\$<\\$<CONFIG:([^>]+)>:(.+)>")
-                set(config_name "${CMAKE_MATCH_1}")
-                set(flag_content "${CMAKE_MATCH_2}")
-                # Only include if it matches current config
-                if(config_name STREQUAL "${current_config}")
-                    # Split multiple flags separated by semicolons
-                    string(REPLACE ";" " " flags_str "${flag_content}")
-                    # Remove any remaining > characters
-                    string(REPLACE ">" "" flags_str "${flags_str}")
-                    # Split back into individual flags
-                    string(REPLACE " " ";" flags_split "${flags_str}")
-                    foreach(flag ${flags_split})
-                        string(STRIP "${flag}" flag)
-                        if(flag AND NOT flag STREQUAL "")
-                            list(APPEND flags_list "${flag}")
-                        endif()
-                    endforeach()
-                    set(processed TRUE)
-                endif()
-                # Check if this is a simple generator expression: $<CONFIG:Release>:-O3
-            elseif(opt MATCHES "\\$<CONFIG:([^>]+)>:(.+)")
-                set(config_name "${CMAKE_MATCH_1}")
-                set(flag_content "${CMAKE_MATCH_2}")
-                if(config_name STREQUAL "${current_config}")
-                    # Split multiple flags separated by semicolons
-                    string(REPLACE ";" " " flags_str "${flag_content}")
-                    # Remove any remaining > characters
-                    string(REPLACE ">" "" flags_str "${flags_str}")
-                    # Split back into individual flags
-                    string(REPLACE " " ";" flags_split "${flags_str}")
-                    foreach(flag ${flags_split})
-                        string(STRIP "${flag}" flag)
-                        if(flag AND NOT flag STREQUAL "")
-                            list(APPEND flags_list "${flag}")
-                        endif()
-                    endforeach()
-                    set(processed TRUE)
-                endif()
-            endif()
-
-            # Handle language-specific flags
-            if(NOT processed AND opt MATCHES "\\$<COMPILE_LANGUAGE:")
-                # Language-specific flags - include them (but clean up if needed)
-                string(REPLACE ">" "" cleaned_opt "${opt}")
-                string(STRIP "${cleaned_opt}" cleaned_opt)
-                if(cleaned_opt AND NOT cleaned_opt STREQUAL "")
-                    list(APPEND flags_list "${cleaned_opt}")
-                endif()
-                set(processed TRUE)
-            endif()
-
-            # Regular flags without generator expressions
-            if(NOT processed AND NOT opt MATCHES "\\$<")
-                string(STRIP "${opt}" cleaned_opt)
-                if(cleaned_opt AND NOT cleaned_opt STREQUAL "")
-                    list(APPEND flags_list "${cleaned_opt}")
-                endif()
-            endif()
-        endforeach()
-    endif()
-
-    # Add compile definitions as flags (only for current config)
-    if(compile_defs AND NOT compile_defs STREQUAL "compile_defs-NOTFOUND")
-        foreach(def ${compile_defs})
-            # Filter definitions by config if they have generator expressions
-            if(def MATCHES "\\$<\\$<CONFIG:([^>]+)>")
-                set(config_name "${CMAKE_MATCH_1}")
-                if(config_name STREQUAL "${current_config}")
-                    string(REGEX REPLACE "\\$<\\$<CONFIG:[^>]+>:" "" actual_def "${def}")
-                    if(MSVC)
-                        list(APPEND flags_list "/D${actual_def}")
-                    else()
-                        list(APPEND flags_list "-D${actual_def}")
-                    endif()
-                endif()
+    set(_text "")
+    set(_count 0)
+    foreach(_property IN ITEMS COMPILE_OPTIONS COMPILE_DEFINITIONS)
+        if(_property MATCHES "^COMPILE_OPTIONS$" AND DEFINED COMPILE_OPTIONS)
+            set(_raw "${COMPILE_OPTIONS}")
+        else()
+            safe_get_target_property("${target_name}" "${_property}" _raw)
+        endif()
+        if(NOT _raw)
+            continue()
+        endif()
+        set(_prefix "")
+        if(_property MATCHES "^COMPILE_DEFINITIONS$")
+            if(MSVC)
+                set(_prefix "/D")
             else()
-                # Regular definition - include it
-                if(MSVC)
-                    list(APPEND flags_list "/D${def}")
-                else()
-                    list(APPEND flags_list "-D${def}")
-                endif()
+                set(_prefix "-D")
             endif()
-        endforeach()
-    endif()
-
-    # Format as multi-line string
-    if(flags_list)
-        # Clean up any remaining generator expression artifacts
-        set(cleaned_flags_list)
-        foreach(flag ${flags_list})
-            # Remove any trailing > characters that might be left from generator expressions
-            string(REGEX REPLACE ">$" "" cleaned_flag "${flag}")
-            # Remove any standalone > characters
-            string(REPLACE ">" "" cleaned_flag "${cleaned_flag}")
-            if(cleaned_flag AND NOT cleaned_flag STREQUAL "")
-                list(APPEND cleaned_flags_list "${cleaned_flag}")
+        endif()
+        string(REPLACE "\\;" "@GBINFO_LITSEMI@" _raw "${_raw}")
+        _gbinfo_evaluate_options("${_raw}" "${_config}" "${_lang}" _options)
+        foreach(_option IN LISTS _options)
+            if(_option STREQUAL "@GBINFO_UNKNOWN_LEVEL@" OR _option STREQUAL "")
+                continue()
             endif()
+            string(REPLACE "@GBINFO_LITSEMI@" ";" _option "${_option}")
+            _gbinfo_quote_compiler_argument("${_prefix}${_option}" _arg)
+            if(per_line AND _count EQUAL per_line)
+                string(APPEND _text "\n                 ")
+                set(_count 0)
+            elseif(_count)
+                string(APPEND _text " ")
+            endif()
+            string(APPEND _text "${_arg}")
+            math(EXPR _count "${_count} + 1")
         endforeach()
-        # Join flags with spaces
-        string(REPLACE ";" " " flags_str "${cleaned_flags_list}")
-    else()
-        set(flags_str "- (not available)")
+    endforeach()
+    if("${_text}" STREQUAL "")
+        set(_text "- (not available)")
     endif()
+    set(${flags_var} "${_text}" PARENT_SCOPE)
+endfunction()
 
-    set(${flags_var} "${flags_str}" PARENT_SCOPE)
+function(get_compiler_flags target_name flags_var)
+    _gbinfo_format_compiler_flags("${target_name}" _flags 0)
+    set(${flags_var} "${_flags}" PARENT_SCOPE)
 endfunction()
 
 # Function to get linker flags as string
@@ -3385,11 +3336,22 @@ function(save_target_properties target_name properties_file)
     get_target_property(C_STANDARD ${target_name} C_STANDARD)
     get_target_property(CXX_STANDARD ${target_name} CXX_STANDARD)
     get_target_property(COMPILE_OPTIONS ${target_name} COMPILE_OPTIONS)
+    get_target_property(COMPILE_DEFINITIONS ${target_name} COMPILE_DEFINITIONS)
     get_target_property(LINK_OPTIONS ${target_name} LINK_OPTIONS)
     get_target_property(LINK_LIBRARIES ${target_name} LINK_LIBRARIES)
     get_target_property(INTERFACE_LINK_LIBRARIES ${target_name} INTERFACE_LINK_LIBRARIES)
     get_target_property(INTERPROCEDURAL_OPTIMIZATION ${target_name} INTERPROCEDURAL_OPTIMIZATION)
     get_applied_optimization_levels(${target_name} APPLIED_OPTIMIZATION)
+    _gbinfo_target_languages("${target_name}" _languages)
+    list(GET _languages 0 _language)
+
+    # The POST_BUILD script includes this file. Preserve literal quotes,
+    # backslashes and dollar signs when it reads the target's arguments.
+    foreach(_property IN ITEMS COMPILE_OPTIONS COMPILE_DEFINITIONS)
+        string(REPLACE "\\" "\\\\" _saved "${${_property}}")
+        string(REPLACE "\"" "\\\"" _saved "${_saved}")
+        string(REPLACE "$" "\\$" ${_property} "${_saved}")
+    endforeach()
 
     # Save to file
     file(WRITE "${properties_file}"
@@ -3401,6 +3363,8 @@ function(save_target_properties target_name properties_file)
         "set(C_STANDARD \"${C_STANDARD}\")\n"
         "set(CXX_STANDARD \"${CXX_STANDARD}\")\n"
         "set(COMPILE_OPTIONS \"${COMPILE_OPTIONS}\")\n"
+        "set(COMPILE_DEFINITIONS \"${COMPILE_DEFINITIONS}\")\n"
+        "set(GBINFO_COMPILE_LANGUAGE \"${_language}\")\n"
         "set(LINK_OPTIONS \"${LINK_OPTIONS}\")\n"
         "set(LINK_LIBRARIES \"${LINK_LIBRARIES}\")\n"
         "set(INTERFACE_LINK_LIBRARIES \"${INTERFACE_LINK_LIBRARIES}\")\n"
@@ -3825,7 +3789,7 @@ function(generate_build_info_file target_name output_file)
     endif()
 
     # Get compiler and linker flags
-    get_compiler_flags(${target_name} COMPILER_FLAGS)
+    _gbinfo_format_compiler_flags("${target_name}" COMPILER_FLAGS 5)
     get_linker_flags(${target_name} LINKER_FLAGS)
 
     # Get build date (fix %p format issue - use 24-hour format instead)
@@ -4166,32 +4130,7 @@ function(generate_build_info_file target_name output_file)
     string(APPEND BUILD_INFO_CONTENT "  Optimization Level: ${OPT_LEVEL}\n")
     string(APPEND BUILD_INFO_CONTENT "\n")
 
-    # Format compiler flags with proper line breaks (5 flags per line)
-    if(COMPILER_FLAGS AND NOT COMPILER_FLAGS STREQUAL "- (not available)")
-        # Split flags into list
-        string(REPLACE " " ";" flags_list "${COMPILER_FLAGS}")
-        # Remove empty entries
-        list(FILTER flags_list EXCLUDE REGEX "^$")
-
-        set(formatted_flags "")
-        set(flag_count 0)
-        foreach(flag ${flags_list})
-            if(flag_count EQUAL 0)
-                string(APPEND formatted_flags "${flag}")
-            else()
-                string(APPEND formatted_flags " ${flag}")
-            endif()
-            math(EXPR flag_count "${flag_count} + 1")
-            if(flag_count GREATER_EQUAL 5)
-                string(APPEND formatted_flags "\n                 ")
-                set(flag_count 0)
-            endif()
-        endforeach()
-        string(APPEND BUILD_INFO_CONTENT "Compiler Flags:  ${formatted_flags}\n")
-    else()
-        string(APPEND BUILD_INFO_CONTENT "Compiler Flags:  ${COMPILER_FLAGS}\n")
-    endif()
-    string(APPEND BUILD_INFO_CONTENT "\n")
+    string(APPEND BUILD_INFO_CONTENT "Compiler Flags:  ${COMPILER_FLAGS}\n\n")
     # Format linker flags with proper line breaks (5 flags per line)
     if(LINKER_FLAGS AND NOT LINKER_FLAGS STREQUAL "- (not available)")
         # Split flags into list
