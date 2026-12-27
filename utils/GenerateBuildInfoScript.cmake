@@ -25,12 +25,17 @@
 # --------------------------------------------------------------------------
 # Validate mandatory arguments
 # --------------------------------------------------------------------------
+cmake_minimum_required(VERSION 3.16)
 foreach(_required target_name output_file)
-  if(NOT DEFINED ${_required})
+  if(NOT DEFINED ${_required} OR "${${_required}}" STREQUAL "")
     message(FATAL_ERROR
       "GenerateBuildInfoScript: required variable '${_required}' is not set.")
   endif()
 endforeach()
+
+if(target_binary_path AND (NOT EXISTS "${target_binary_path}" OR IS_DIRECTORY "${target_binary_path}"))
+  message(FATAL_ERROR "GenerateBuildInfoScript: cannot read target binary '${target_binary_path}'")
+endif()
 
 # Resolve target properties file path
 if(NOT DEFINED target_properties_file)
@@ -55,6 +60,29 @@ else()
     "${target_properties_file} - some info may be incomplete.")
 endif()
 
+# The explicit configuration wins. Otherwise look up the exact target path.
+# Multiple configurations can share a path, in which case it is ambiguous.
+if((NOT DEFINED build_config OR "${build_config}" STREQUAL "")
+    AND target_binary_path AND CMAKE_CONFIGURATION_TYPES)
+  set(_matches "")
+  foreach(_cfg IN LISTS CMAKE_CONFIGURATION_TYPES)
+    set(_record "${CMAKE_BINARY_DIR}/CMakeFiles/BuildInfo/${target_name}-${_cfg}.path")
+    if(EXISTS "${_record}")
+      file(READ "${_record}" _path)
+      if(_path STREQUAL target_binary_path)
+        list(APPEND _matches "${_cfg}")
+      endif()
+    endif()
+  endforeach()
+  list(LENGTH _matches _count)
+  if(_count EQUAL 1)
+    set(build_config "${_matches}")
+  endif()
+endif()
+if(DEFINED build_config AND NOT "${build_config}" STREQUAL "")
+  set(CMAKE_BUILD_TYPE "${build_config}")
+endif()
+
 # --------------------------------------------------------------------------
 # Determine output format (default: txt)
 # --------------------------------------------------------------------------
@@ -64,7 +92,12 @@ endif()
 string(TOLOWER "${build_info_format}" build_info_format)
 
 # Adjust the output file extension to match the requested format
-get_filename_component(_script_out_base "${output_file}" NAME_WE)
+if(NOT build_info_format MATCHES "^(txt|json|yaml|ini)$")
+  message(WARNING "GenerateBuildInfoScript: unsupported format '${build_info_format}', using txt")
+  set(build_info_format txt)
+endif()
+get_filename_component(output_file "${output_file}" ABSOLUTE)
+get_filename_component(_script_out_base "${output_file}" NAME_WLE)
 get_filename_component(_script_out_dir "${output_file}" DIRECTORY)
 set(_effective_output "${_script_out_dir}/${_script_out_base}.${build_info_format}")
 
@@ -112,7 +145,7 @@ if(DEFINED python_executable AND python_executable AND
         OUTPUT_STRIP_TRAILING_WHITESPACE
       )
 
-      if(_py_exit EQUAL 0)
+      if(_py_exit EQUAL 0 AND EXISTS "${_effective_output}")
         if(_py_stdout)
           message(STATUS "${_py_stdout}")
         endif()
@@ -164,11 +197,19 @@ if(NOT _used_python)
   # Force CMake-native path here to avoid target API usage in script mode.
   set(GBINFO_PYTHON_EXECUTABLE "")
 
-  # Use the output_file as-is (CMake native always writes .txt)
-  generate_build_info_file("${target_name}" "${output_file}")
-  set(_generated_output "${output_file}")
+  set(_generated_output "${_script_out_dir}/${_script_out_base}.txt")
+  generate_build_info_file("${target_name}" "${_generated_output}")
   message(STATUS
-    "GenerateBuildInfoScript: CMake-native report written -> ${output_file}")
+    "GenerateBuildInfoScript: CMake-native report written -> ${_generated_output}")
+  if(NOT build_info_format STREQUAL "txt")
+    get_filename_component(_target_dir "${target_binary_path}" DIRECTORY)
+    set(_near_target "${_target_dir}/${_script_out_base}.${build_info_format}")
+    if(EXISTS "${_effective_output}" OR (target_binary_path AND EXISTS "${_near_target}"))
+      message(FATAL_ERROR
+        "GenerateBuildInfoScript: could not refresh an existing ${build_info_format} report. "
+        "The new report is plain text at ${_generated_output}.")
+    endif()
+  endif()
 endif()
 
 # --------------------------------------------------------------------------
@@ -193,7 +234,7 @@ if(_generated_output AND EXISTS "${_generated_output}" AND
         "GenerateBuildInfoScript: copied build-info next to target -> "
         "${_report_near_target}")
     else()
-      message(WARNING
+      message(FATAL_ERROR
         "GenerateBuildInfoScript: failed to copy build-info next to target "
         "(exit ${_copy_exit}).\n${_copy_err}")
     endif()

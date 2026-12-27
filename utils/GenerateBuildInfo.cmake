@@ -382,7 +382,7 @@ function(_gbinfo_call_python
         OUTPUT_STRIP_TRAILING_WHITESPACE
     )
 
-    if(_py_result EQUAL 0)
+    if(_py_result EQUAL 0 AND EXISTS "${output_file}")
         if(_py_output)
             message(STATUS "${_py_output}")
         endif()
@@ -1876,6 +1876,10 @@ function(get_dynamic_dependencies target_name dynamic_deps_var)
         endif()
     endif()
 
+    if(CMAKE_SCRIPT_MODE_FILE AND target_binary_path)
+        set(binary_file "${target_binary_path}")
+    endif()
+
     # Get direct dependencies
     if(EXISTS "${binary_file}")
         # Resolve symlink to actual file
@@ -2607,6 +2611,10 @@ function(analyze_transitive_dependencies target_name transitive_deps_var)
         endif()
     endif()
 
+    if(CMAKE_SCRIPT_MODE_FILE AND target_binary_path)
+        set(binary_file "${target_binary_path}")
+    endif()
+
     set(transitive_deps_list)
     set(analysis_attempted FALSE)
     set(analysis_successful FALSE)
@@ -2931,8 +2939,12 @@ function(get_binary_info target_name binary_size_var binary_timestamp_var sha256
         endif()
     endif()
 
+    if(CMAKE_SCRIPT_MODE_FILE AND target_binary_path)
+        set(binary_file "${target_binary_path}")
+    endif()
+
     # Get file size
-    if(EXISTS "${binary_file}")
+    if(EXISTS "${binary_file}" AND NOT IS_DIRECTORY "${binary_file}")
         file(SIZE "${binary_file}" file_size)
         # Format size in human-readable format (keep one decimal for MB/GB using integer math to avoid truncation)
         if(file_size GREATER_EQUAL 1073741824)
@@ -2961,71 +2973,10 @@ function(get_binary_info target_name binary_size_var binary_timestamp_var sha256
         file(TIMESTAMP "${binary_file}" file_timestamp UTC)
         set(${binary_timestamp_var} "${file_timestamp}" PARENT_SCOPE)
 
-        # Try to compute SHA256
-        find_program(SHA256SUM_EXECUTABLE sha256sum)
-        if(NOT SHA256SUM_EXECUTABLE)
-            find_program(SHA256SUM_EXECUTABLE shasum PATHS /usr/bin)
-        endif()
-
-        if(SHA256SUM_EXECUTABLE)
-            execute_process(
-                COMMAND ${SHA256SUM_EXECUTABLE} "${binary_file}"
-                OUTPUT_VARIABLE sha256_output
-                ERROR_VARIABLE sha256_error
-                OUTPUT_STRIP_TRAILING_WHITESPACE
-                RESULT_VARIABLE sha256_result
-            )
-            if(sha256_result EQUAL 0 AND sha256_output)
-                # sha256sum output format: "<hash>  <filename>" or just "<hash>"
-                string(REGEX MATCH "^[0-9A-Fa-f]+" sha256_hash "${sha256_output}")
-                if(sha256_hash AND sha256_hash STREQUAL "sha256_hash-NOTFOUND")
-                    set(sha256_hash "")
-                endif()
-                string(LENGTH "${sha256_hash}" sha256_len)
-                if(sha256_len EQUAL 64)
-                    set(${sha256_var} "${sha256_hash}" PARENT_SCOPE)
-                else()
-                    set(${sha256_var} "- (parse error)" PARENT_SCOPE)
-                endif()
-            else()
-                set(${sha256_var} "- (computation failed: ${sha256_error})" PARENT_SCOPE)
-            endif()
-        else()
-            set(${sha256_var} "- (sha256sum not found)" PARENT_SCOPE)
-        endif()
-
-        # Try to compute SHA512
-        find_program(SHA512SUM_EXECUTABLE sha512sum)
-        if(NOT SHA512SUM_EXECUTABLE)
-            find_program(SHA512SUM_EXECUTABLE shasum PATHS /usr/bin)
-        endif()
-
-        if(SHA512SUM_EXECUTABLE)
-            execute_process(
-                COMMAND ${SHA512SUM_EXECUTABLE} "${binary_file}"
-                OUTPUT_VARIABLE sha512_output
-                ERROR_VARIABLE sha512_error
-                OUTPUT_STRIP_TRAILING_WHITESPACE
-                RESULT_VARIABLE sha512_result
-            )
-            if(sha512_result EQUAL 0 AND sha512_output)
-                # sha512sum output format: "<hash>  <filename>" or just "<hash>"
-                string(REGEX MATCH "^[0-9A-Fa-f]+" sha512_hash "${sha512_output}")
-                if(sha512_hash AND sha512_hash STREQUAL "sha512_hash-NOTFOUND")
-                    set(sha512_hash "")
-                endif()
-                string(LENGTH "${sha512_hash}" sha512_len)
-                if(sha512_len EQUAL 128)
-                    set(${sha512_var} "${sha512_hash}" PARENT_SCOPE)
-                else()
-                    set(${sha512_var} "- (parse error)" PARENT_SCOPE)
-                endif()
-            else()
-                set(${sha512_var} "- (computation failed: ${sha512_error})" PARENT_SCOPE)
-            endif()
-        else()
-            set(${sha512_var} "- (sha512sum not found)" PARENT_SCOPE)
-        endif()
+        file(SHA256 "${binary_file}" _sha256)
+        file(SHA512 "${binary_file}" _sha512)
+        set(${sha256_var} "${_sha256}" PARENT_SCOPE)
+        set(${sha512_var} "${_sha512}" PARENT_SCOPE)
     else()
         message(STATUS "get_binary_info: binary not found: ${binary_file} (target=${target_name}, output_name=${output_name}, type=${_bin_type})")
         set(${binary_size_var} "- (not available)" PARENT_SCOPE)
@@ -3354,6 +3305,18 @@ function(save_target_properties target_name properties_file)
         string(APPEND _snapshot "set(${_property} \"${_saved}\")\n")
     endforeach()
     file(WRITE "${properties_file}" "${_snapshot}")
+
+    # Older POST_BUILD commands pass the binary but no configuration. Record
+    # its actual path, including generator expressions and output postfixes.
+    get_property(_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(_multi AND TARGET_TYPE MATCHES "^(EXECUTABLE|SHARED_LIBRARY|STATIC_LIBRARY|MODULE_LIBRARY)$")
+        get_property(_registered GLOBAL PROPERTY "_GBINFO_PATHS_${target_name}")
+        if(NOT _registered)
+            file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CMakeFiles/BuildInfo/${target_name}-$<CONFIG>.path"
+                CONTENT "$<TARGET_FILE:${target_name}>")
+            set_property(GLOBAL PROPERTY "_GBINFO_PATHS_${target_name}" TRUE)
+        endif()
+    endif()
 endfunction()
 
 function(resolve_git_source_hash search_dir out_var)
@@ -3458,6 +3421,9 @@ function(resolve_git_source_hash search_dir out_var)
 endfunction()
 
 function(generate_build_info_file target_name output_file)
+    get_filename_component(_gbinfo_path "${output_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+    get_filename_component(_gbinfo_base "${_gbinfo_path}" NAME_WLE)
+    get_filename_component(_gbinfo_outd "${_gbinfo_path}" DIRECTORY)
     # ------------------------------------------------------------------
     # Python-accelerated path (preferred)
     # ------------------------------------------------------------------
@@ -3472,10 +3438,10 @@ function(generate_build_info_file target_name output_file)
         endif()
         string(TOLOWER "${_gbinfo_fmt}" _gbinfo_fmt)
 
-        # Adjust output file extension to match format (when caller passes a
-        # fixed path the extension override only happens for the python path)
-        get_filename_component(_gbinfo_base "${output_file}" NAME_WE)
-        get_filename_component(_gbinfo_outd "${output_file}" DIRECTORY)
+        if(NOT _gbinfo_fmt MATCHES "^(txt|json|yaml|ini)$")
+            message(WARNING "GenerateBuildInfo: unsupported format '${_gbinfo_fmt}', using txt")
+            set(_gbinfo_fmt txt)
+        endif()
         set(_gbinfo_outfile "${_gbinfo_outd}/${_gbinfo_base}.${_gbinfo_fmt}")
 
         # Context JSON path (configure-time, next to output)
@@ -3503,6 +3469,7 @@ function(generate_build_info_file target_name output_file)
     # ------------------------------------------------------------------
     # CMake-native fallback implementation
     # ------------------------------------------------------------------
+    set(output_file "${_gbinfo_outd}/${_gbinfo_base}.txt")
     # Get basic information
     get_build_host_info(BUILD_HOST BUILD_USER)
     get_os_version_info(OS_NAME OS_VERSION)
@@ -3959,10 +3926,14 @@ function(generate_build_info_file target_name output_file)
     endif()
     # The POST_BUILD script of a multi-config build passes the configuration
     # being built (-Dbuild_config=$<CONFIG>): only its items are reported.
-    if(DEFINED build_config AND NOT "${build_config}" STREQUAL "")
+    if(NOT TARGET "${target_name}" AND DEFINED build_config AND NOT "${build_config}" STREQUAL "")
         set(_opt_built "")
+        string(TOUPPER "${build_config}" _built_config)
         foreach(_pair IN LISTS _opt_pairs)
-            if(_pair MATCHES "^${build_config}(=| \\()")
+            string(REGEX REPLACE "=.*$" "" _key "${_pair}")
+            string(REGEX REPLACE " \\((C|CXX)\\)$" "" _key "${_key}")
+            string(TOUPPER "${_key}" _key)
+            if(_key STREQUAL _built_config)
                 list(APPEND _opt_built "${_pair}")
             endif()
         endforeach()
