@@ -73,6 +73,7 @@ _cmake_routines_add_case(generate_build_info_compiler_flags)
 _cmake_routines_add_case(generate_build_info_optimization)
 _cmake_routines_add_case(generate_build_info_script_optimization)
 _cmake_routines_add_case(generate_build_info_python_applied)
+_cmake_routines_add_case(generate_build_info_python_data)
 
 # --- MsvcVcvarsConfig pure helpers ---
 _cmake_routines_add_case(msvc_vcvars_helpers)
