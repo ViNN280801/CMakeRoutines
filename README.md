@@ -557,7 +557,7 @@ Build information generation.
 
 - `generate_build_info([OUTPUT_FILE <file>] [INCLUDE_GIT_INFO <ON|OFF>] ...)`
 - `get_applied_optimization_level(<target> <config> <out_var> [LANGUAGE <C|CXX>])`: the last optimization flag (`-O2`, `/O2`, ...) of the directory's `CMAKE_<LANG>_FLAGS` and `CMAKE_<LANG>_FLAGS_<CONFIG>`, the target's compile options and the interface options of the targets it links, taken in the order CMake builds the command line (depth first, repeated options once). A trailing `?` (`-O3?`) says that something that could not be evaluated may carry a later one: a generator expression such as `$<TARGET_PROPERTY>` that names a flag, a link item of that kind, an expression that is never closed. The language is the target's: CXX when it has C++ sources, else C
-- `get_applied_optimization_levels(<target> <out_var> [<config>...])`: the same for every configuration, as `<config>=<flag>` items (`<config> (C)=<flag>` for the C sources of a mixed target). It is kept per target and asked again when the target, the targets it links directly or its directory's flags changed
+- `get_applied_optimization_levels(<target> <out_var> [<config>...])`: the same for every configuration, as `<config>=<flag>` items (`<config> (C)=<flag>` for the C sources of a mixed target). Each call includes changes to transitive dependencies. Duplicate options are removed before splitting `SHELL:` groups
 
 Read when called: CMake builds with the value a directory has when its `CMakeLists.txt` ends and with every option added later, so call them after the last change to the target, the targets it links and its directory's flags. Per-source flags and `COMPILE_FLAGS` are not read.
 
