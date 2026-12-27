@@ -1701,6 +1701,16 @@ function(_gbinfo_shared_library_path directory name out_var)
     set(${out_var} "${_library}" PARENT_SCOPE)
 endfunction()
 
+# Hash and inspect the same binary. A record for an obsolete configuration
+# also rules out guessing a path that may still contain the old binary.
+function(_gbinfo_use_recorded_binary out_var)
+    if(CMAKE_SCRIPT_MODE_FILE AND target_binary_path)
+        set(${out_var} "${target_binary_path}" PARENT_SCOPE)
+    elseif(_gbinfo_has_record)
+        set(${out_var} "${_gbinfo_binary}" PARENT_SCOPE)
+    endif()
+endfunction()
+
 # Function to get dynamic dependencies of the main binary
 function(get_dynamic_dependencies target_name dynamic_deps_var)
     # Check if this is a static library (no dynamic dependencies)
@@ -1806,9 +1816,7 @@ function(get_dynamic_dependencies target_name dynamic_deps_var)
         endif()
     endif()
 
-    if(CMAKE_SCRIPT_MODE_FILE AND target_binary_path)
-        set(binary_file "${target_binary_path}")
-    endif()
+    _gbinfo_use_recorded_binary(binary_file)
 
     # Get direct dependencies
     if(EXISTS "${binary_file}")
@@ -2533,9 +2541,7 @@ function(analyze_transitive_dependencies target_name transitive_deps_var)
         endif()
     endif()
 
-    if(CMAKE_SCRIPT_MODE_FILE AND target_binary_path)
-        set(binary_file "${target_binary_path}")
-    endif()
+    _gbinfo_use_recorded_binary(binary_file)
 
     set(transitive_deps_list)
     set(analysis_attempted FALSE)
@@ -2852,9 +2858,7 @@ function(get_binary_info target_name binary_size_var binary_timestamp_var sha256
         endif()
     endif()
 
-    if(CMAKE_SCRIPT_MODE_FILE AND target_binary_path)
-        set(binary_file "${target_binary_path}")
-    endif()
+    _gbinfo_use_recorded_binary(binary_file)
 
     # Get file size
     if(EXISTS "${binary_file}" AND NOT IS_DIRECTORY "${binary_file}")
@@ -3173,8 +3177,9 @@ function(safe_get_target_property target_name prop_name result_var)
     endif()
 endfunction()
 
-# Function to save target properties to file for POST_BUILD script
-function(save_target_properties target_name properties_file)
+# Serialize the live target both for POST_BUILD and for checking whether a
+# later configure still describes the binary produced by that build.
+function(_gbinfo_target_snapshot target_name out_var)
     # Get all necessary target properties
     get_target_property(TARGET_TYPE ${target_name} TYPE)
     get_target_property(OUTPUT_NAME ${target_name} OUTPUT_NAME)
@@ -3231,12 +3236,18 @@ function(save_target_properties target_name properties_file)
         string(REPLACE "$" "\\$" _saved "${_saved}")
         string(APPEND _snapshot "set(${_property} \"${_saved}\")\n")
     endforeach()
+    set(${out_var} "${_snapshot}" PARENT_SCOPE)
+endfunction()
+
+function(save_target_properties target_name properties_file)
+    _gbinfo_target_snapshot("${target_name}" _snapshot)
     file(WRITE "${properties_file}" "${_snapshot}")
 
     # Older POST_BUILD commands pass the binary but no configuration. Record
     # its actual path, including generator expressions and output postfixes.
     get_property(_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-    if(_multi AND TARGET_TYPE MATCHES "^(EXECUTABLE|SHARED_LIBRARY|STATIC_LIBRARY|MODULE_LIBRARY)$")
+    get_target_property(_target_type "${target_name}" TYPE)
+    if(_multi AND _target_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|STATIC_LIBRARY|MODULE_LIBRARY)$")
         get_property(_registered GLOBAL PROPERTY "_GBINFO_PATHS_${target_name}")
         if(NOT _registered)
             file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/CMakeFiles/BuildInfo/${target_name}-$<CONFIG>.path"
@@ -3362,6 +3373,33 @@ function(_gbinfo_compiler_details target_name compiler_var toolchain_var)
     set(${toolchain_var} "${TOOLCHAIN}" PARENT_SCOPE)
 endfunction()
 
+# A no-op build does not run POST_BUILD again. Reinspect the recorded
+# binary only if this report still has the same configure-time inputs.
+function(_gbinfo_read_binary_record target_name output_file context_file)
+    set(_gbinfo_binary "" PARENT_SCOPE)
+    set(_gbinfo_config "" PARENT_SCOPE)
+    set(_gbinfo_has_record FALSE PARENT_SCOPE)
+    string(SHA256 _key "${target_name}\n${output_file}")
+    set(_record "${CMAKE_BINARY_DIR}/CMakeFiles/BuildInfo/${_key}.binary")
+    if(NOT EXISTS "${_record}")
+        return()
+    endif()
+    set(_gbinfo_has_record TRUE PARENT_SCOPE)
+    if(context_file)
+        file(SHA256 "${context_file}" _context_hash)
+    else()
+        _gbinfo_target_snapshot("${target_name}" _snapshot)
+        string(SHA256 _context_hash "${_snapshot}")
+    endif()
+    file(READ "${_record}" _built)
+    if(_built MATCHES "^${_context_hash}\n([^\n]*)\n([^\n]+)$")
+        if(EXISTS "${CMAKE_MATCH_2}" AND NOT IS_DIRECTORY "${CMAKE_MATCH_2}")
+            set(_gbinfo_config "${CMAKE_MATCH_1}" PARENT_SCOPE)
+            set(_gbinfo_binary "${CMAKE_MATCH_2}" PARENT_SCOPE)
+        endif()
+    endif()
+endfunction()
+
 function(generate_build_info_file target_name output_file)
     get_filename_component(_gbinfo_path "${output_file}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
     get_filename_component(_gbinfo_base "${_gbinfo_path}" NAME_WLE)
@@ -3392,23 +3430,7 @@ function(generate_build_info_file target_name output_file)
         # Write context
         _gbinfo_write_context_json("${target_name}" "${_gbinfo_ctx}")
 
-        # An unchanged build will not run POST_BUILD again. Reinspect its
-        # binary only if the last successful build used this same context.
-        # Always refresh the report, including Git state and binary hashes.
-        set(_gbinfo_binary "")
-        set(_gbinfo_config "")
-        string(SHA256 _key "${target_name}\n${_gbinfo_outfile}")
-        set(_record "${CMAKE_BINARY_DIR}/CMakeFiles/BuildInfo/${_key}.binary")
-        if(EXISTS "${_record}")
-            file(READ "${_record}" _built)
-            file(SHA256 "${_gbinfo_ctx}" _context_hash)
-            if(_built MATCHES "^${_context_hash}\n([^\n]*)\n([^\n]+)$")
-                if(EXISTS "${CMAKE_MATCH_2}" AND NOT IS_DIRECTORY "${CMAKE_MATCH_2}")
-                    set(_gbinfo_config "${CMAKE_MATCH_1}")
-                    set(_gbinfo_binary "${CMAKE_MATCH_2}")
-                endif()
-            endif()
-        endif()
+        _gbinfo_read_binary_record("${target_name}" "${_gbinfo_outfile}" "${_gbinfo_ctx}")
         _gbinfo_call_python(
             "${target_name}"
             "${_gbinfo_outfile}"
@@ -3429,6 +3451,14 @@ function(generate_build_info_file target_name output_file)
     # CMake-native fallback implementation
     # ------------------------------------------------------------------
     set(output_file "${_gbinfo_outd}/${_gbinfo_base}.txt")
+    if(TARGET "${target_name}")
+        _gbinfo_read_binary_record("${target_name}" "${output_file}" "")
+        if(NOT "${_gbinfo_config}" STREQUAL "")
+            set(CMAKE_BUILD_TYPE "${_gbinfo_config}")
+        endif()
+    else()
+        set(_gbinfo_config "${build_config}")
+    endif()
     # Get basic information
     get_build_host_info(BUILD_HOST BUILD_USER)
     get_os_version_info(OS_NAME OS_VERSION)
@@ -3628,11 +3658,10 @@ function(generate_build_info_file target_name output_file)
     if(NOT _opt_pairs AND DEFINED APPLIED_OPTIMIZATION)
         set(_opt_pairs "${APPLIED_OPTIMIZATION}")
     endif()
-    # The POST_BUILD script of a multi-config build passes the configuration
-    # being built (-Dbuild_config=$<CONFIG>): only its items are reported.
-    if(NOT TARGET "${target_name}" AND DEFINED build_config AND NOT "${build_config}" STREQUAL "")
+    # Both POST_BUILD and a subsequent configure report the built configuration.
+    if(NOT "${_gbinfo_config}" STREQUAL "")
         set(_opt_built "")
-        string(TOUPPER "${build_config}" _built_config)
+        string(TOUPPER "${_gbinfo_config}" _built_config)
         foreach(_pair IN LISTS _opt_pairs)
             string(REGEX REPLACE "=.*$" "" _key "${_pair}")
             string(REGEX REPLACE " \\((C|CXX)\\)$" "" _key "${_key}")
