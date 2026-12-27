@@ -97,6 +97,8 @@ _expect_options("shell, in a condition"
 _expect_options("comma" "$<$<CONFIG:Release>:-DA=1$<COMMA>2>;-O1" Release CXX "-DA=1,2;-O1")
 _expect_options("angle-r" "$<$<CONFIG:Release>:-DA=$<ANGLE-R>>;-O1" Release CXX "-DA=>;-O1")
 _expect_options("build interface" "$<BUILD_INTERFACE:-O1>$<INSTALL_INTERFACE:-O3>" Release CXX "-O1")
+_expect_options("semicolon" "$<$<CONFIG:Release>:-O1$<SEMICOLON>-Os>" Release CXX "-O1;-Os")
+_expect_level("escaped semicolon in a definition" "-O2" [=[-DVALUE=x\;-Os]=] Release CXX "-O2")
 _expect_options("empty list" "" Release CXX "")
 
 # --- What cannot be evaluated: the item is dropped when it names no

@@ -248,6 +248,10 @@ target_link_libraries(ao_via_c INTERFACE ao_i_c)
 new_test_target(t)
 target_link_libraries(${t} PRIVATE ao_via_a ao_i_b)
 expect_applied_optimization(${t} Release "-Os")
+# A single link expression can yield the same two targets.
+new_test_target(t)
+target_link_libraries(${t} PRIVATE "$<BUILD_INTERFACE:ao_via_a;ao_i_b>")
+expect_applied_optimization(${t} Release "-Os")
 # C, then A: -O1 (a breadth first walk would end with C).
 new_test_target(t)
 target_link_libraries(${t} PRIVATE ao_via_c ao_i_a)
@@ -330,7 +334,21 @@ if(NOT "${_ao_pairs}" STREQUAL "Release=;Debug=")
   _ct_fail("pairs of an INTERFACE library: '${_ao_pairs}'")
 endif()
 
-# --- The list of a target is kept, and asked again when the target changed.
+# --- Querying a target again includes changes to transitive and conditional links.
+add_library(ao_leaf INTERFACE)
+add_library(ao_middle INTERFACE)
+target_link_libraries(ao_middle INTERFACE ao_leaf)
+new_test_target(t)
+target_link_libraries(${t} PRIVATE "$<$<CONFIG:Release>:ao_middle>")
+get_applied_optimization_levels(${t} _ao_before Release)
+target_compile_options(ao_leaf INTERFACE -O1)
+get_applied_optimization_levels(${t} _ao_after Release)
+_ct_increment()
+if(NOT "${_ao_before}" STREQUAL "Release=-O3" OR NOT "${_ao_after}" STREQUAL "Release=-O1")
+  _ct_fail("transitive option change: '${_ao_before}' then '${_ao_after}'")
+endif()
+
+# The target, its direct links and its directory can change too.
 new_test_target(t)
 configure_optimization_level(${t} LEVEL PORTABLE DEBUG_SYMBOLS OFF)
 get_applied_optimization_levels(${t} _ao_first Release)
@@ -376,6 +394,13 @@ new_test_target(t)
 configure_optimization_level(${t} LEVEL PORTABLE DEBUG_SYMBOLS OFF)
 target_compile_options(${t} PRIVATE "SHELL:-O1 -DAO_X=1")
 expect_applied_optimization(${t} Release "-O1")
+# CMake removes duplicate groups before splitting each SHELL: item.
+new_test_target(t)
+target_compile_options(${t} PRIVATE -O1 -O0 "SHELL:-O1 -DREPEATED")
+expect_applied_optimization(${t} Release "-O1")
+new_test_target(t)
+target_compile_options(${t} PRIVATE "SHELL:-O1 -DFIRST" -O0 "SHELL:-O1 -DFIRST")
+expect_applied_optimization(${t} Release "-O0")
 # What cannot be decided is said so, never reported as the flag before it.
 new_test_target(t)
 configure_optimization_level(${t} LEVEL PORTABLE DEBUG_SYMBOLS OFF)
