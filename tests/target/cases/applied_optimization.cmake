@@ -431,6 +431,8 @@ add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../fixtures/applied_optimization/inh
 # The parent changes after its subdirectories ended: they keep their own.
 set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
 expect_applied_optimization(ao_own_flags Release "-O1")
+expect_applied_optimization(ao_direct Release "-O2?")
+expect_applied_optimization(ao_conditional Release "-O2?")
 expect_applied_optimization(ao_inherited Release "-O3")
 set(_ao_context "${CMAKE_CURRENT_BINARY_DIR}/_ct_own_context.json")
 target_link_libraries(ao_own_flags PRIVATE ao_i_a)
