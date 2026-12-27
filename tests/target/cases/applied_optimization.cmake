@@ -446,6 +446,19 @@ _ct_increment()
 if(NOT _ao_json MATCHES "\"target_link_libraries\": \\[\"ao_i_a\"\\]")
   _ct_fail("context includes directory markers in the link libraries")
 endif()
+# A native report requested by the parent names the project of the target.
+function(_ao_check_project)
+  set(GBINFO_PYTHON_EXECUTABLE "")
+  set(_file "${CMAKE_CURRENT_BINARY_DIR}/_ct_own_project.txt")
+  generate_build_info_file(ao_own_flags "${_file}")
+  file(READ "${_file}" _report)
+  _ct_increment()
+  if(NOT _report MATCHES "Name: +ScopedBuildInfo\n" OR NOT _report MATCHES "Version: +9\n")
+    _ct_fail("native report lost the target's project name or version")
+  endif()
+endfunction()
+_ao_check_project()
+
 # The answer for the asking directory is its value now. A build uses the value
 # the directory has when its CMakeLists.txt ends, so the functions are called
 # after the last change to the flags (that is why no target of this directory
