@@ -1,0 +1,42 @@
+include("${MODULE_ROOT}/utils/GenerateBuildInfo.cmake")
+
+# Minimal repository layouts suffice for rev-parse --verify HEAD.
+set(_dir "${CMAKE_ROUTINES_TEST_TMP}/cmr_gbinfo_git")
+file(REMOVE_RECURSE "${_dir}")
+string(REPEAT a 40 _other)
+string(REPEAT b 40 _wanted)
+foreach(_name IN ITEMS other source)
+  file(MAKE_DIRECTORY "${_dir}/${_name}/.git/refs/heads" "${_dir}/${_name}/.git/objects")
+endforeach()
+file(MAKE_DIRECTORY "${_dir}/source/child")
+file(WRITE "${_dir}/other/.git/HEAD" "${_other}\n")
+file(WRITE "${_dir}/source/.git/HEAD" "ref: refs/heads/release.1\n")
+file(WRITE "${_dir}/source/.git/packed-refs"
+  "${_other} refs/heads/release-1\n"
+  "${_wanted} refs/heads/release.1\n")
+
+set(ENV{GIT_DIR} "${_dir}/other/.git")
+set(ENV{GIT_WORK_TREE} "${_dir}/other")
+set(ENV{GIT_COMMON_DIR} "${_dir}/other/.git")
+resolve_git_source_hash("${_dir}/source/child" _result)
+if(NOT _result STREQUAL _wanted OR NOT "$ENV{GIT_DIR}" STREQUAL "${_dir}/other/.git")
+  message(FATAL_ERROR "inherited Git paths affected the source hash or were modified")
+endif()
+
+# Force the file reader even on a host with Git.
+set(GIT_EXECUTABLE "")
+resolve_git_source_hash("${_dir}/source/child" _result)
+if(NOT _result STREQUAL _wanted)
+  message(FATAL_ERROR "expected the packed ref named by HEAD")
+endif()
+file(WRITE "${_dir}/source/.git/refs/heads/release.1" "${_other}\n")
+resolve_git_source_hash("${_dir}/source" _result)
+if(NOT _result STREQUAL _other)
+  message(FATAL_ERROR "loose ref should override the packed value")
+endif()
+file(WRITE "${_dir}/source/.git/HEAD" "ref: refs/heads/missing\n")
+resolve_git_source_hash("${_dir}/source" _result)
+if(NOT _result STREQUAL "- (not available)")
+  message(FATAL_ERROR "missing HEAD must not select a different branch")
+endif()
+file(REMOVE_RECURSE "${_dir}")
