@@ -41,6 +41,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 # ---------------------------------------------------------------------------
 # Version of this generator (bump when the schema changes in a breaking way)
@@ -149,6 +150,18 @@ def _submodule_git_dir(source_dir: str) -> Optional[str]:
     return None
 
 
+def _report_origin(remote: str) -> str:
+    """Exclude credentials and URL parameters from repository metadata."""
+    if "://" not in remote:
+        return remote
+    try:
+        url = urlsplit(remote)
+    except ValueError:
+        return ""
+    host = url.netloc.rsplit("@", 1)[-1]
+    return url._replace(netloc=host, query="", fragment="").geturl()
+
+
 def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
     """Return a dict with git repository metadata from *source_dir*.
     When *source_dir* is a submodule (.git file), uses that repo so the commit is the submodule's.
@@ -161,6 +174,10 @@ def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
 
     cwd = str(source_dir)
     env = os.environ.copy()
+    # A build started in a Git hook can inherit another checkout's paths.
+    for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     submodule_git_dir = _submodule_git_dir(cwd)
     if submodule_git_dir:
         env["GIT_DIR"] = submodule_git_dir
@@ -176,7 +193,7 @@ def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
                 env=env,
                 check=False,
             )
-            return r.stdout.strip()
+            return r.stdout.strip() if r.returncode == 0 else ""
         except Exception:
             return ""
 
@@ -194,7 +211,7 @@ def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
     tag = g("describe", "--tags", "--exact-match", "HEAD")
     nearest_tag = g("describe", "--tags", "--abbrev=0")
     dirty_out = g("status", "--porcelain")
-    origin = g("remote", "get-url", "origin")
+    origin = _report_origin(g("remote", "get-url", "origin"))
     commit_count = g("rev-list", "--count", "HEAD")
     contributors = g("shortlog", "-sn", "--no-merges", "HEAD")
 
