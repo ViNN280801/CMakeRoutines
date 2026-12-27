@@ -62,6 +62,48 @@ if(NOT DEFINED _GBINFO_PYTHON_CHECKED)
     endif()
 endif()
 
+# Use a function so literal backslashes are not expanded as CMake code.
+function(_gbinfo_json_str _in _out)
+    string(REPLACE "\\" "\\\\" _result "${_in}")
+    string(REPLACE "\"" "\\\"" _result "${_result}")
+    # JSON forbids unescaped control characters, including tabs in flags.
+    string(ASCII 1 _first)
+    string(ASCII 31 _last)
+    if(_result MATCHES "[${_first}-${_last}]")
+        foreach(_hex IN ITEMS 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f
+                              10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f)
+            math(EXPR _code "0x${_hex}")
+            string(ASCII ${_code} _char)
+            string(REPLACE "${_char}" "\\u00${_hex}" _result "${_result}")
+        endforeach()
+    endif()
+    set(${_out} "${_result}" PARENT_SCOPE)
+endfunction()
+
+# The arrays describe the original target properties. Keep each generator
+# expression together even when it contains a list of several options.
+function(_gbinfo_list_to_json _listvar _jsonvar)
+    _gbinfo_group_items("${${_listvar}}" _items _open)
+    if(NOT "${_open}" STREQUAL "")
+        string(REPLACE ";" "@GBINFO_SEMI@" _open "${_open}")
+        list(APPEND _items "${_open}")
+    endif()
+    set(_array "[")
+    set(_separator "")
+    foreach(_item IN LISTS _items)
+        # Cross-directory links carry CMake's process-local directory IDs.
+        if(ARGV2 STREQUAL "LINK_LIBRARIES" AND _item MATCHES "^::@(\\([^)]*\\))?$")
+            continue()
+        endif()
+        string(REPLACE "@GBINFO_SEMI@" ";" _item "${_item}")
+        string(REPLACE "@GBINFO_LITSEMI@" ";" _item "${_item}")
+        _gbinfo_json_str("${_item}" _item)
+        string(APPEND _array "${_separator}\"${_item}\"")
+        set(_separator ", ")
+    endforeach()
+    set(${_jsonvar} "${_array}]" PARENT_SCOPE)
+endfunction()
+
 # ==========================================================================
 # Internal: write a JSON context file consumed by GenerateBuildInfo.py
 # Optional OPTIMIZATION_LEVEL and ENABLE_LTO are the project's requested
@@ -91,83 +133,58 @@ function(_gbinfo_write_context_json target_name context_file)
     _gbinfo_get_prop(${target_name} POSITION_INDEPENDENT_CODE _tgt_pic)
     _gbinfo_get_prop(${target_name} CXX_STANDARD _tgt_cxx_std)
 
-    # Convert CMake lists to JSON arrays
-    macro(_list_to_json _listvar _jsonvar)
-        set(${_jsonvar} "[")
-        set(_first TRUE)
-        foreach(_item ${${_listvar}})
-            string(REPLACE "\\" "\\\\" _item "${_item}")
-            string(REPLACE "\"" "\\\"" _item "${_item}")
-            if(_first)
-                set(${_jsonvar} "${${_jsonvar}}\"${_item}\"")
-                set(_first FALSE)
-            else()
-                set(${_jsonvar} "${${_jsonvar}}, \"${_item}\"")
-            endif()
-        endforeach()
-        set(${_jsonvar} "${${_jsonvar}}]")
-    endmacro()
+    _gbinfo_list_to_json(_tgt_compile_opts _json_compile_opts)
+    _gbinfo_list_to_json(_tgt_link_opts _json_link_opts)
+    _gbinfo_list_to_json(_tgt_compile_defs _json_compile_defs)
+    _gbinfo_list_to_json(_tgt_inc_dirs _json_inc_dirs)
+    _gbinfo_list_to_json(_tgt_link_libs _json_link_libs LINK_LIBRARIES)
+    _gbinfo_list_to_json(CMAKE_CONFIGURATION_TYPES _json_configs)
 
-    _list_to_json(_tgt_compile_opts _json_compile_opts)
-    _list_to_json(_tgt_link_opts _json_link_opts)
-    _list_to_json(_tgt_compile_defs _json_compile_defs)
-    _list_to_json(_tgt_inc_dirs _json_inc_dirs)
-    _list_to_json(_tgt_link_libs _json_link_libs)
-
-    # Sanitize a string for JSON (escape backslashes and double-quotes).
-    # Implemented as a function (not macro) so that CMake 4.x does not apply
-    # escape-sequence validation to the expanded argument value (e.g. Windows
-    # paths contain \P, \1, etc. which CMake 4.x rejects in macro text substitution).
-    function(_json_str _in _out)
-        set(_result "${_in}")
-        string(REPLACE "\\" "\\\\" _result "${_result}")
-        string(REPLACE "\"" "\\\"" _result "${_result}")
-        set(${_out} "${_result}" PARENT_SCOPE)
-    endfunction()
-
-    _json_str("${PROJECT_NAME}" _j_proj_name)
-    _json_str("${PROJECT_VERSION}" _j_proj_ver)
-    # Use PROJECT_SOURCE_DIR so when DChannel is built as subproject, source_dir points to DChannel, not parent
-    if(target_name STREQUAL "${PROJECT_NAME}" AND DEFINED PROJECT_SOURCE_DIR)
-        _json_str("${PROJECT_SOURCE_DIR}" _j_src_dir)
-    else()
-        _json_str("${CMAKE_SOURCE_DIR}" _j_src_dir)
-    endif()
-    _json_str("${CMAKE_BINARY_DIR}" _j_bin_dir)
-    _json_str("${CMAKE_INSTALL_PREFIX}" _j_install)
-    _json_str("${CMAKE_VERSION}" _j_cmake_ver)
-    _json_str("${CMAKE_GENERATOR}" _j_generator)
-    _json_str("${CMAKE_TOOLCHAIN_FILE}" _j_toolchain)
+    _gbinfo_target_directory("${target_name}" _dir)
+    foreach(_var IN ITEMS PROJECT_NAME PROJECT_VERSION PROJECT_SOURCE_DIR
+            CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_RELEASE CMAKE_CXX_FLAGS_DEBUG
+            CMAKE_CXX_FLAGS_RELWITHDEBINFO CMAKE_CXX_FLAGS_MINSIZEREL
+            CMAKE_EXE_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS CMAKE_STATIC_LINKER_FLAGS)
+        _gbinfo_directory_definition("${_dir}" "${_var}" ${_var})
+    endforeach()
+    _gbinfo_json_str("${PROJECT_NAME}" _j_proj_name)
+    _gbinfo_json_str("${PROJECT_VERSION}" _j_proj_ver)
+    _gbinfo_json_str("${PROJECT_SOURCE_DIR}" _j_src_dir)
+    _gbinfo_json_str("${CMAKE_BINARY_DIR}" _j_bin_dir)
+    _gbinfo_json_str("${CMAKE_INSTALL_PREFIX}" _j_install)
+    _gbinfo_json_str("${CMAKE_VERSION}" _j_cmake_ver)
+    _gbinfo_json_str("${CMAKE_GENERATOR}" _j_generator)
+    _gbinfo_json_str("${CMAKE_TOOLCHAIN_FILE}" _j_toolchain)
     # For multi-config generators (e.g. Visual Studio) CMAKE_BUILD_TYPE is empty; use DCHANNEL_BUILD_TYPE if set
     set(_gbinfo_build_type "${CMAKE_BUILD_TYPE}")
     if(_gbinfo_build_type STREQUAL "" AND DEFINED DCHANNEL_BUILD_TYPE AND NOT DCHANNEL_BUILD_TYPE STREQUAL "")
         set(_gbinfo_build_type "${DCHANNEL_BUILD_TYPE}")
     endif()
-    _json_str("${_gbinfo_build_type}" _j_build_type)
-    _json_str("${CMAKE_CXX_COMPILER_ID}" _j_cxx_id)
-    _json_str("${CMAKE_CXX_COMPILER_VERSION}" _j_cxx_ver)
-    _json_str("${CMAKE_CXX_COMPILER}" _j_cxx_path)
-    _json_str("${CMAKE_CXX_STANDARD}" _j_cxx_std)
-    _json_str("${CMAKE_CXX_FLAGS}" _j_cxx_flags)
-    _json_str("${CMAKE_CXX_FLAGS_RELEASE}" _j_cxx_rel)
-    _json_str("${CMAKE_CXX_FLAGS_DEBUG}" _j_cxx_dbg)
-    _json_str("${CMAKE_CXX_FLAGS_RELWITHDEBINFO}" _j_cxx_rwd)
-    _json_str("${CMAKE_CXX_FLAGS_MINSIZEREL}" _j_cxx_min)
-    _json_str("${CMAKE_C_COMPILER_ID}" _j_c_id)
-    _json_str("${CMAKE_C_COMPILER_VERSION}" _j_c_ver)
-    _json_str("${CMAKE_C_COMPILER}" _j_c_path)
-    _json_str("${CMAKE_C_STANDARD}" _j_c_std)
-    _json_str("${CMAKE_EXE_LINKER_FLAGS}" _j_lnk_exe)
-    _json_str("${CMAKE_SHARED_LINKER_FLAGS}" _j_lnk_shared)
-    _json_str("${CMAKE_STATIC_LINKER_FLAGS}" _j_lnk_static)
-    _json_str("${target_name}" _j_tgt_name)
-    _json_str("${_tgt_type}" _j_tgt_type)
-    _json_str("${_tgt_out_name}" _j_tgt_outname)
-    _json_str("${_tgt_out_dir}" _j_tgt_outdir)
-    _json_str("${_tgt_pic}" _j_tgt_pic)
-    _json_str("${_tgt_cxx_std}" _j_tgt_cxxstd)
-    _json_str("${CMAKE_POSITION_INDEPENDENT_CODE}" _j_cmake_pic)
-    _json_str("${CMAKE_INTERPROCEDURAL_OPTIMIZATION}" _j_cmake_ipo)
+    _gbinfo_json_str("${_gbinfo_build_type}" _j_build_type)
+    _gbinfo_json_str("${CMAKE_CXX_COMPILER_ID}" _j_cxx_id)
+    _gbinfo_json_str("${CMAKE_CXX_COMPILER_VERSION}" _j_cxx_ver)
+    _gbinfo_json_str("${CMAKE_CXX_COMPILER}" _j_cxx_path)
+    _gbinfo_json_str("${CMAKE_CXX_STANDARD}" _j_cxx_std)
+    _gbinfo_json_str("${CMAKE_CXX_FLAGS}" _j_cxx_flags)
+    _gbinfo_json_str("${CMAKE_CXX_FLAGS_RELEASE}" _j_cxx_rel)
+    _gbinfo_json_str("${CMAKE_CXX_FLAGS_DEBUG}" _j_cxx_dbg)
+    _gbinfo_json_str("${CMAKE_CXX_FLAGS_RELWITHDEBINFO}" _j_cxx_rwd)
+    _gbinfo_json_str("${CMAKE_CXX_FLAGS_MINSIZEREL}" _j_cxx_min)
+    _gbinfo_json_str("${CMAKE_C_COMPILER_ID}" _j_c_id)
+    _gbinfo_json_str("${CMAKE_C_COMPILER_VERSION}" _j_c_ver)
+    _gbinfo_json_str("${CMAKE_C_COMPILER}" _j_c_path)
+    _gbinfo_json_str("${CMAKE_C_STANDARD}" _j_c_std)
+    _gbinfo_json_str("${CMAKE_EXE_LINKER_FLAGS}" _j_lnk_exe)
+    _gbinfo_json_str("${CMAKE_SHARED_LINKER_FLAGS}" _j_lnk_shared)
+    _gbinfo_json_str("${CMAKE_STATIC_LINKER_FLAGS}" _j_lnk_static)
+    _gbinfo_json_str("${target_name}" _j_tgt_name)
+    _gbinfo_json_str("${_tgt_type}" _j_tgt_type)
+    _gbinfo_json_str("${_tgt_out_name}" _j_tgt_outname)
+    _gbinfo_json_str("${_tgt_out_dir}" _j_tgt_outdir)
+    _gbinfo_json_str("${_tgt_pic}" _j_tgt_pic)
+    _gbinfo_json_str("${_tgt_cxx_std}" _j_tgt_cxxstd)
+    _gbinfo_json_str("${CMAKE_POSITION_INDEPENDENT_CODE}" _j_cmake_pic)
+    _gbinfo_json_str("${CMAKE_INTERPROCEDURAL_OPTIMIZATION}" _j_cmake_ipo)
 
     # Optional project-level variables (may not be defined in all projects)
     set(_j_opt_level "")
@@ -186,61 +203,61 @@ function(_gbinfo_write_context_json target_name context_file)
     foreach(_var
         _summary_OPTIMIZATION_LEVEL DCHANNEL_OPTIMIZATION_LEVEL OPT_LEVEL OPTIMIZATION_LEVEL)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_opt_level)
+            _gbinfo_json_str("${${_var}}" _j_opt_level)
             break()
         endif()
     endforeach()
     foreach(_var _summary_ENABLE_LTO DCHANNEL_ENABLE_LTO ENABLE_LTO)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_lto)
+            _gbinfo_json_str("${${_var}}" _j_lto)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_ENABLE_PGO ENABLE_PGO)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_pgo)
+            _gbinfo_json_str("${${_var}}" _j_pgo)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_PGO_MODE PGO_MODE)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_pgo_mode)
+            _gbinfo_json_str("${${_var}}" _j_pgo_mode)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_DEBUG_SYMBOLS DEBUG_SYMBOLS)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_dbg_sym)
+            _gbinfo_json_str("${${_var}}" _j_dbg_sym)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_USE_ASAN USE_ASAN)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_use_asan)
+            _gbinfo_json_str("${${_var}}" _j_use_asan)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_USE_MSAN USE_MSAN)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_use_msan)
+            _gbinfo_json_str("${${_var}}" _j_use_msan)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_USE_TSAN USE_TSAN)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_use_tsan)
+            _gbinfo_json_str("${${_var}}" _j_use_tsan)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_USE_UBSAN USE_UBSAN)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_use_ubsan)
+            _gbinfo_json_str("${${_var}}" _j_use_ubsan)
             break()
         endif()
     endforeach()
     foreach(_var DCHANNEL_USE_LSAN USE_LSAN)
         if(DEFINED ${_var})
-            _json_str("${${_var}}" _j_use_lsan)
+            _gbinfo_json_str("${${_var}}" _j_use_lsan)
             break()
         endif()
     endforeach()
@@ -252,8 +269,8 @@ function(_gbinfo_write_context_json target_name context_file)
     set(_first TRUE)
     foreach(_pair IN LISTS _gbinfo_opt_pairs)
         string(REGEX MATCH "^([^=]*)=(.*)$" _unused "${_pair}")
-        _json_str("${CMAKE_MATCH_1}" _j_cfg)
-        _json_str("${CMAKE_MATCH_2}" _j_flag)
+        _gbinfo_json_str("${CMAKE_MATCH_1}" _j_cfg)
+        _gbinfo_json_str("${CMAKE_MATCH_2}" _j_flag)
         if(NOT _first)
             string(APPEND _json_opt_applied ", ")
         endif()
@@ -273,6 +290,7 @@ function(_gbinfo_write_context_json target_name context_file)
     string(APPEND _json "  \"cmake_generator\": \"${_j_generator}\",\n")
     string(APPEND _json "  \"cmake_toolchain_file\": \"${_j_toolchain}\",\n")
     string(APPEND _json "  \"build_type\": \"${_j_build_type}\",\n")
+    string(APPEND _json "  \"configuration_types\": ${_json_configs},\n")
     string(APPEND _json "  \"cmake_pic\": \"${_j_cmake_pic}\",\n")
     string(APPEND _json "  \"cmake_ipo\": \"${_j_cmake_ipo}\",\n")
     string(APPEND _json "  \"cxx_compiler_id\": \"${_j_cxx_id}\",\n")
@@ -351,7 +369,6 @@ function(_gbinfo_call_python
         "--context" "${context_file}"
         "--output" "${output_file}"
         "--format" "${format}"
-        "--source-dir" "${CMAKE_SOURCE_DIR}"
     )
     if(binary_path AND EXISTS "${binary_path}")
         list(APPEND _py_args "--target-binary" "${binary_path}")
@@ -1088,15 +1105,25 @@ function(_gbinfo_last_optimization_flag out_var)
     set(${out_var} "${_last}" PARENT_SCOPE)
 endfunction()
 
+# A source directory can be added more than once. Since CMake 3.19 its
+# binary directory identifies the exact instance for get_directory_property.
+function(_gbinfo_target_directory target_name out_var)
+    if(CMAKE_VERSION VERSION_LESS "3.19")
+        get_target_property(_dir "${target_name}" SOURCE_DIR)
+    else()
+        get_target_property(_dir "${target_name}" BINARY_DIR)
+    endif()
+    set(${out_var} "${_dir}" PARENT_SCOPE)
+endfunction()
+
 # _gbinfo_directory_definition(<dir> <variable> <out_var>)
 #
 # The value <variable> has in the directory <dir>: CMAKE_<LANG>_FLAGS_<CONFIG>
 # is read by CMake per directory, and a target made in a subdirectory is not
 # built with the value of the directory that configures it.
-# CMake finds a directory by its source path: one that was added twice (to two
-# binary directories) is the first of them.
 function(_gbinfo_directory_definition dir variable out_var)
-    if("${dir}" STREQUAL "" OR "${dir}" STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}")
+    if("${dir}" STREQUAL "" OR "${dir}" STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}"
+        OR "${dir}" STREQUAL "${CMAKE_CURRENT_BINARY_DIR}")
         set(_value "${${variable}}")
     else()
         get_directory_property(_value DIRECTORY "${dir}" DEFINITION "${variable}")
@@ -1282,11 +1309,7 @@ function(get_applied_optimization_level target_name config out_var)
         list(GET _languages 0 _lang)
     endif()
 
-    get_target_property(_dir "${target_name}" SOURCE_DIR)
-    if(NOT _dir)
-        set(_dir "")
-    endif()
-
+    _gbinfo_target_directory("${target_name}" _dir)
     _gbinfo_directory_definition("${_dir}" "CMAKE_${_lang}_FLAGS" _flags)
     if(NOT "${config}" STREQUAL "")
         string(TOUPPER "${config}" _config_up)
@@ -3306,49 +3329,31 @@ function(save_target_properties target_name properties_file)
     _gbinfo_target_languages("${target_name}" _languages)
     list(GET _languages 0 _language)
 
-    # The POST_BUILD script includes this file. Preserve literal quotes,
-    # backslashes and dollar signs when it reads the target's arguments.
-    foreach(_property IN ITEMS COMPILE_OPTIONS COMPILE_DEFINITIONS)
+    _gbinfo_target_directory("${target_name}" _dir)
+    _gbinfo_directory_definition("${_dir}" PROJECT_NAME PROJECT_NAME)
+    _gbinfo_directory_definition("${_dir}" PROJECT_VERSION PROJECT_VERSION)
+    _gbinfo_directory_definition("${_dir}" PROJECT_SOURCE_DIR GBINFO_PROJECT_SOURCE_DIR)
+    set(GBINFO_COMPILE_LANGUAGE "${_language}")
+
+    # The POST_BUILD script includes this file. Escape every saved value,
+    # including paths and linker arguments, as a literal CMake string.
+    set(_snapshot "")
+    foreach(_property IN ITEMS TARGET_TYPE OUTPUT_NAME RUNTIME_OUTPUT_DIRECTORY
+            LIBRARY_OUTPUT_DIRECTORY ARCHIVE_OUTPUT_DIRECTORY C_STANDARD CXX_STANDARD
+            COMPILE_OPTIONS COMPILE_DEFINITIONS GBINFO_COMPILE_LANGUAGE LINK_OPTIONS
+            LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INTERPROCEDURAL_OPTIMIZATION
+            APPLIED_OPTIMIZATION CMAKE_BINARY_DIR CMAKE_SOURCE_DIR PROJECT_NAME
+            PROJECT_VERSION GBINFO_PROJECT_SOURCE_DIR CMAKE_BUILD_TYPE
+            CMAKE_CONFIGURATION_TYPES CMAKE_SYSTEM_NAME CMAKE_SYSTEM_PROCESSOR
+            CMAKE_CXX_COMPILER_ID CMAKE_CXX_COMPILER_VERSION CMAKE_C_COMPILER_ID
+            CMAKE_C_COMPILER_VERSION CMAKE_GENERATOR CMAKE_VERSION BUILD_SHARED_LIBS
+            MSVC UNIX APPLE WIN32)
         string(REPLACE "\\" "\\\\" _saved "${${_property}}")
         string(REPLACE "\"" "\\\"" _saved "${_saved}")
-        string(REPLACE "$" "\\$" ${_property} "${_saved}")
+        string(REPLACE "$" "\\$" _saved "${_saved}")
+        string(APPEND _snapshot "set(${_property} \"${_saved}\")\n")
     endforeach()
-
-    # Save to file
-    file(WRITE "${properties_file}"
-        "set(TARGET_TYPE \"${TARGET_TYPE}\")\n"
-        "set(OUTPUT_NAME \"${OUTPUT_NAME}\")\n"
-        "set(RUNTIME_OUTPUT_DIRECTORY \"${RUNTIME_OUTPUT_DIRECTORY}\")\n"
-        "set(LIBRARY_OUTPUT_DIRECTORY \"${LIBRARY_OUTPUT_DIRECTORY}\")\n"
-        "set(ARCHIVE_OUTPUT_DIRECTORY \"${ARCHIVE_OUTPUT_DIRECTORY}\")\n"
-        "set(C_STANDARD \"${C_STANDARD}\")\n"
-        "set(CXX_STANDARD \"${CXX_STANDARD}\")\n"
-        "set(COMPILE_OPTIONS \"${COMPILE_OPTIONS}\")\n"
-        "set(COMPILE_DEFINITIONS \"${COMPILE_DEFINITIONS}\")\n"
-        "set(GBINFO_COMPILE_LANGUAGE \"${_language}\")\n"
-        "set(LINK_OPTIONS \"${LINK_OPTIONS}\")\n"
-        "set(LINK_LIBRARIES \"${LINK_LIBRARIES}\")\n"
-        "set(INTERFACE_LINK_LIBRARIES \"${INTERFACE_LINK_LIBRARIES}\")\n"
-        "set(INTERPROCEDURAL_OPTIMIZATION \"${INTERPROCEDURAL_OPTIMIZATION}\")\n"
-        "set(APPLIED_OPTIMIZATION \"${APPLIED_OPTIMIZATION}\")\n"
-        "set(CMAKE_BINARY_DIR \"${CMAKE_BINARY_DIR}\")\n"
-        "set(CMAKE_SOURCE_DIR \"${CMAKE_SOURCE_DIR}\")\n"
-        "set(PROJECT_NAME \"${PROJECT_NAME}\")\n"
-        "set(PROJECT_VERSION \"${PROJECT_VERSION}\")\n"
-        "set(CMAKE_BUILD_TYPE \"${CMAKE_BUILD_TYPE}\")\n"
-        "set(CMAKE_SYSTEM_PROCESSOR \"${CMAKE_SYSTEM_PROCESSOR}\")\n"
-        "set(CMAKE_CXX_COMPILER_ID \"${CMAKE_CXX_COMPILER_ID}\")\n"
-        "set(CMAKE_CXX_COMPILER_VERSION \"${CMAKE_CXX_COMPILER_VERSION}\")\n"
-        "set(CMAKE_C_COMPILER_ID \"${CMAKE_C_COMPILER_ID}\")\n"
-        "set(CMAKE_C_COMPILER_VERSION \"${CMAKE_C_COMPILER_VERSION}\")\n"
-        "set(CMAKE_GENERATOR \"${CMAKE_GENERATOR}\")\n"
-        "set(CMAKE_VERSION \"${CMAKE_VERSION}\")\n"
-        "set(BUILD_SHARED_LIBS \"${BUILD_SHARED_LIBS}\")\n"
-        "set(MSVC \"${MSVC}\")\n"
-        "set(UNIX \"${UNIX}\")\n"
-        "set(APPLE \"${APPLE}\")\n"
-        "set(WIN32 \"${WIN32}\")\n"
-    )
+    file(WRITE "${properties_file}" "${_snapshot}")
 endfunction()
 
 function(resolve_git_source_hash search_dir out_var)
@@ -3900,8 +3905,12 @@ function(generate_build_info_file target_name output_file)
     endif()
 
     # Derive source hash from git (use current source dir to support subprojects)
-    # Use provided CMAKE_SOURCE_DIR (passed in script mode) or current source dir
-    if(DEFINED CMAKE_SOURCE_DIR)
+    if(TARGET "${target_name}")
+        _gbinfo_target_directory("${target_name}" _dir)
+        _gbinfo_directory_definition("${_dir}" PROJECT_SOURCE_DIR _hash_search_dir)
+    elseif(GBINFO_PROJECT_SOURCE_DIR)
+        set(_hash_search_dir "${GBINFO_PROJECT_SOURCE_DIR}")
+    elseif(DEFINED CMAKE_SOURCE_DIR)
         set(_hash_search_dir "${CMAKE_SOURCE_DIR}")
     else()
         set(_hash_search_dir "${CMAKE_CURRENT_SOURCE_DIR}")

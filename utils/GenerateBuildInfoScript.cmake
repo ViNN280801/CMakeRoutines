@@ -96,7 +96,6 @@ if(DEFINED python_executable AND python_executable AND
         "--context" "${_ctx_file}"
         "--output" "${_effective_output}"
         "--format" "${build_info_format}"
-        "--source-dir" "${CMAKE_SOURCE_DIR}"
       )
       if(DEFINED target_binary_path AND EXISTS "${target_binary_path}")
         list(APPEND _py_cmd "--target-binary" "${target_binary_path}")
