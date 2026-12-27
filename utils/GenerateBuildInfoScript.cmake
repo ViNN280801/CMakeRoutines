@@ -151,6 +151,15 @@ if(DEFINED python_executable AND python_executable AND
         endif()
         set(_used_python TRUE)
         set(_generated_output "${_effective_output}")
+        if(target_binary_path)
+          # A later configure may be followed by a no-op build. Keep the
+          # actual target path and configuration with the context they used.
+          string(SHA256 _key "${target_name}\n${_effective_output}")
+          file(SHA256 "${_ctx_file}" _context_hash)
+          get_filename_component(_binary "${target_binary_path}" ABSOLUTE)
+          file(WRITE "${CMAKE_BINARY_DIR}/CMakeFiles/BuildInfo/${_key}.binary"
+            "${_context_hash}\n${build_config}\n${_binary}")
+        endif()
         message(STATUS
           "GenerateBuildInfoScript: Python report written -> "
           "${_effective_output}")

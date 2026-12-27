@@ -372,6 +372,9 @@ function(_gbinfo_call_python
     )
     if(binary_path AND EXISTS "${binary_path}")
         list(APPEND _py_args "--target-binary" "${binary_path}")
+        if(ARGC GREATER 6 AND NOT "${ARGV6}" STREQUAL "")
+            list(APPEND _py_args "--build-type" "${ARGV6}")
+        endif()
     endif()
 
     execute_process(
@@ -3387,14 +3390,31 @@ function(generate_build_info_file target_name output_file)
         # Write context
         _gbinfo_write_context_json("${target_name}" "${_gbinfo_ctx}")
 
-        # Call Python
+        # An unchanged build will not run POST_BUILD again. Reinspect its
+        # binary only if the last successful build used this same context.
+        # Always refresh the report, including Git state and binary hashes.
+        set(_gbinfo_binary "")
+        set(_gbinfo_config "")
+        string(SHA256 _key "${target_name}\n${_gbinfo_outfile}")
+        set(_record "${CMAKE_BINARY_DIR}/CMakeFiles/BuildInfo/${_key}.binary")
+        if(EXISTS "${_record}")
+            file(READ "${_record}" _built)
+            file(SHA256 "${_gbinfo_ctx}" _context_hash)
+            if(_built MATCHES "^${_context_hash}\n([^\n]*)\n([^\n]+)$")
+                if(EXISTS "${CMAKE_MATCH_2}" AND NOT IS_DIRECTORY "${CMAKE_MATCH_2}")
+                    set(_gbinfo_config "${CMAKE_MATCH_1}")
+                    set(_gbinfo_binary "${CMAKE_MATCH_2}")
+                endif()
+            endif()
+        endif()
         _gbinfo_call_python(
             "${target_name}"
             "${_gbinfo_outfile}"
             "${_gbinfo_fmt}"
             "${_gbinfo_ctx}"
-            "" # binary_path - not yet built at configure time
+            "${_gbinfo_binary}"
             _py_ok
+            "${_gbinfo_config}"
         )
 
         if(_py_ok)
