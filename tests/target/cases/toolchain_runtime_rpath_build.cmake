@@ -84,7 +84,10 @@ function(_trb_expect_binary file build_dir mode)
   # the toolchain's own directories.
   foreach(_entry IN LISTS _entries)
     _ct_increment()
-    if(_entry MATCHES "^(/usr)?/lib(32|64|x32)?(/|$)")
+    if(_entry MATCHES "^(/usr)?/lib(32|64|x32)?$"
+       OR _entry MATCHES "^(/usr)?/lib/[^/]+-linux-(gnu|musl|uclibc)[a-zA-Z0-9_]*$"
+       OR _entry STREQUAL "/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
+       OR _entry STREQUAL "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}")
       _ct_fail("'${file}' has the system directory '${_entry}' in its RUNPATH: ${_entries}")
     endif()
     string(FIND "${_entry}" "${build_dir}" _in_tree)

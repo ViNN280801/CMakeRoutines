@@ -99,7 +99,7 @@ _trp_set_map(
 # --- _trp_is_system_directory ------------------------------------------------
 foreach(_dir /lib /lib32 /lib64 /libx32 /usr/lib /usr/lib32 /usr/lib64
              /usr/libx32 /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu
-             /usr/lib/llvm-19/lib /usr/lib/gcc/x86_64-linux-gnu/8)
+             /usr/lib/arm-linux-gnueabihf /lib/aarch64-linux-musl)
   _trp_is_system_directory("${_dir}" _system)
   if(NOT _system)
     message(FATAL_ERROR "'${_dir}' must be a system directory")
@@ -108,7 +108,10 @@ endforeach()
 foreach(_dir /usr/local/lib /usr/local/lib64 /opt/gcc-13.2.0/lib64
              /opt/llvm-23.1.0/lib/x86_64-unknown-linux-gnu /usr /usr/libexec
              /usr/libexec/gcc /home/user/usr/lib /library /opt/lib
-             "${_trp_gcc_lib}")
+             /usr/lib/gcc-astra/lib64 /usr/lib/other-compiler/lib
+             /usr/lib/llvm-19/lib /usr/lib/gcc/x86_64-linux-gnu/8
+             /usr/lib/x86_64-linux-gnu/toolchain /usr/lib/x86_64-linux-gnu-vendor
+             /lib64/vendor "${_trp_gcc_lib}")
   _trp_is_system_directory("${_dir}" _system)
   if(_system)
     message(FATAL_ERROR "'${_dir}' must not be a system directory")
@@ -208,6 +211,23 @@ set(CMAKE_CXX_FLAGS "")
 
 # --- a system compiler adds nothing --------------------------------------------
 if(_trp_system_file)
+  # A symlink to the system file needs no entry. A separate file with
+  # the same name in another directory must still get one.
+  get_filename_component(_trp_sysdir "${_trp_system_file}" DIRECTORY)
+  get_filename_component(_trp_arch "${_trp_sysdir}" NAME)
+  function(_trp_check_alias)
+    if(_trp_sysdir MATCHES "^(/usr)?/lib/[^/]+$")
+      set(CMAKE_LIBRARY_ARCHITECTURE "${_trp_arch}")
+    endif()
+    file(CREATE_LINK "${_trp_system_file}" "${_trp_gcc_lib}/libc.so.6" SYMBOLIC)
+    file(WRITE "${_trp_llvm_lib}/libc.so.6" "")
+    _trp_is_system_directory("${_trp_gcc_lib}" _alias libc.so.6)
+    _trp_is_system_directory("${_trp_llvm_lib}" _other libc.so.6)
+    if(NOT _alias OR _other)
+      message(FATAL_ERROR "only an alias of the system runtime should be skipped")
+    endif()
+  endfunction()
+  _trp_check_alias()
   _trp_set_map(
     "libstdc++.so.6=${_trp_system_file}"
     "libgcc_s.so.1=${_trp_system_file}")
