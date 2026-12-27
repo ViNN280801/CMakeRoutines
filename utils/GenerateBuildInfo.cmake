@@ -64,8 +64,13 @@ endif()
 
 # ==========================================================================
 # Internal: write a JSON context file consumed by GenerateBuildInfo.py
+# Optional OPTIMIZATION_LEVEL and ENABLE_LTO are the project's requested
+# settings. They take precedence over inherited variables independently.
+# The applied optimization flags are still read from the target.
 # ==========================================================================
 function(_gbinfo_write_context_json target_name context_file)
+    cmake_parse_arguments(PARSE_ARGV 2 _summary "" "OPTIMIZATION_LEVEL;ENABLE_LTO" "")
+
     # ---- Helpers ----
     macro(_gbinfo_get_prop _tgt _prop _var)
         get_target_property(${_var} ${_tgt} ${_prop})
@@ -179,13 +184,13 @@ function(_gbinfo_write_context_json target_name context_file)
     set(_j_use_lsan "OFF")
 
     foreach(_var
-        DCHANNEL_OPTIMIZATION_LEVEL OPT_LEVEL OPTIMIZATION_LEVEL)
+        _summary_OPTIMIZATION_LEVEL DCHANNEL_OPTIMIZATION_LEVEL OPT_LEVEL OPTIMIZATION_LEVEL)
         if(DEFINED ${_var})
             _json_str("${${_var}}" _j_opt_level)
             break()
         endif()
     endforeach()
-    foreach(_var DCHANNEL_ENABLE_LTO ENABLE_LTO)
+    foreach(_var _summary_ENABLE_LTO DCHANNEL_ENABLE_LTO ENABLE_LTO)
         if(DEFINED ${_var})
             _json_str("${${_var}}" _j_lto)
             break()
