@@ -26,12 +26,11 @@ The runtime directories are asked from the compiler itself, with
 ``--gcc-toolchain=`` or ``--gcc-install-dir=`` of a Clang is honored), and
 only those outside the system directories are used. The system directories
 are ``/lib``, ``/lib32``, ``/lib64``, ``/libx32``, ``/usr/lib``, ``/usr/lib32``,
-``/usr/lib64`` and ``/usr/libx32`` with everything below them (multiarch
-directories, ``/usr/lib/gcc/<triplet>/<N>``, ``/usr/lib/llvm-<N>/lib``);
-``/usr/local`` is not one of them. A distribution compiler therefore adds
-nothing. The test is on the path, not on the loader's configuration: a runtime
-that lies below these directories but that the loader does not search (the
-``/usr/lib/gcc-astra/lib64`` of Astra Linux) gets no RUNPATH either.
+``/usr/lib64`` and ``/usr/libx32``, plus the multiarch directories directly
+under ``/lib`` and ``/usr/lib``. The loader does not search their subdirectories
+recursively. A toolchain in ``/usr/lib/gcc-astra/lib64``, for example, needs
+its own RUNPATH. A compiler directory adds nothing when the same soname in
+a system directory resolves to the same file.
 
 The directories go into the ``BUILD_RPATH`` target property, which CMake keeps
 out of the installed binary: ``cmake --install`` replaces the whole RPATH with
@@ -105,18 +104,37 @@ function(_trp_applicable out_var)
 endfunction()
 
 # -----------------------------------------------------------------------------
-# _trp_is_system_directory(<dir> <out_var>)
+# _trp_is_system_directory(<dir> <out_var> [<soname>])
 #
-# TRUE when the real path of <dir> is one of the distribution's library
-# directories or below one (see the module description).
+# Some distributions link from the compiler directory to the system copy
+# of a runtime, others in the opposite direction. Compare both ends by real
+# path, keeping the compiler directory for a different copy of the same name.
 # -----------------------------------------------------------------------------
 function(_trp_is_system_directory dir out_var)
   get_filename_component(_trp_real "${dir}" REALPATH)
-  if(_trp_real MATCHES "^(/usr)?/lib(32|64|x32)?(/|$)")
-    set(${out_var} TRUE PARENT_SCOPE)
-  else()
-    set(${out_var} FALSE PARENT_SCOPE)
+  set(_trp_roots /lib /lib32 /lib64 /libx32 /usr/lib /usr/lib32 /usr/lib64 /usr/libx32)
+  if(CMAKE_LIBRARY_ARCHITECTURE)
+    list(APPEND _trp_roots "/lib/${CMAKE_LIBRARY_ARCHITECTURE}" "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}")
   endif()
+  # A script-mode caller may have no detected library architecture.
+  if(_trp_real IN_LIST _trp_roots
+     OR _trp_real MATCHES "^(/usr)?/lib/[^/]+-linux-(gnu|musl|uclibc)[a-zA-Z0-9_]*$")
+    set(${out_var} TRUE PARENT_SCOPE)
+    return()
+  endif()
+  if(ARGC GREATER 2 AND EXISTS "${_trp_real}/${ARGV2}")
+    get_filename_component(_trp_runtime "${_trp_real}/${ARGV2}" REALPATH)
+    foreach(_trp_root IN LISTS _trp_roots)
+      if(EXISTS "${_trp_root}/${ARGV2}")
+        get_filename_component(_trp_default "${_trp_root}/${ARGV2}" REALPATH)
+        if(_trp_runtime STREQUAL _trp_default)
+          set(${out_var} TRUE PARENT_SCOPE)
+          return()
+        endif()
+      endif()
+    endforeach()
+  endif()
+  set(${out_var} FALSE PARENT_SCOPE)
 endfunction()
 
 # -----------------------------------------------------------------------------
@@ -180,7 +198,7 @@ endfunction()
 # -----------------------------------------------------------------------------
 function(_trp_find_directories stdlib out_var)
   string(MD5 _trp_key
-    "${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_ARG1}|${CMAKE_CXX_FLAGS}|${stdlib}")
+    "${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_ARG1}|${CMAKE_CXX_FLAGS}|${CMAKE_LIBRARY_ARCHITECTURE}|${stdlib}")
   set(_trp_property "_TRP_DIRECTORIES_${_trp_key}")
   get_property(_trp_known GLOBAL PROPERTY "${_trp_property}" SET)
   if(_trp_known)
@@ -203,7 +221,7 @@ function(_trp_find_directories stdlib out_var)
     foreach(_trp_soname IN LISTS _trp_sonames)
       _trp_probe_directory("${_trp_soname}" _trp_dir ${_trp_flags})
       if(_trp_dir)
-        _trp_is_system_directory("${_trp_dir}" _trp_system)
+        _trp_is_system_directory("${_trp_dir}" _trp_system "${_trp_soname}")
         if(NOT _trp_system)
           list(APPEND _trp_found "${_trp_dir}")
         endif()
