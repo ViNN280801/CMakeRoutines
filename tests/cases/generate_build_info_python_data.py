@@ -1,6 +1,8 @@
 """Focused checks for the Build Info collectors and serializers."""
 
+import configparser
 import hashlib
+import json
 import subprocess
 import sys
 import tempfile
@@ -58,6 +60,24 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Applied Level (Debug)", text)
         self.assertIn("Applied Level (Debug (C))", text)
         self.assertNotIn("Applied Level (Release)", text)
+
+    def test_ini_keeps_long_option(self):
+        value = "x" * 999 + "%y"
+        report = {"meta": {"generated_at": ""}, "target": {"compile_options": [value]}}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.ini"
+            info.write_ini(report, str(output))
+            cfg = configparser.ConfigParser()
+            cfg.read(output, encoding="utf-8")
+        self.assertEqual(cfg["target.compile_options"]["item_0"], value)
+
+    def test_yaml_fallback_preserves_types_and_control_characters(self):
+        data = {"empty": [], "map": {}, "items": ['one\ntwo', 'a\tb']}
+        text = info._yaml_fallback(data)
+        self.assertIn(": []", text)
+        self.assertIn(": {}", text)
+        self.assertIn(json.dumps(data["items"][0]), text)
+        self.assertIn(json.dumps(data["items"][1]), text)
 
 
 if __name__ == "__main__":
