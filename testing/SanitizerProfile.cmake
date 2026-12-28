@@ -18,7 +18,9 @@
 
 function(sanitizer_profile_validate profileValue)
   set(_allowed ${ARGN})
-  if(NOT profileValue IN_LIST _allowed)
+  # Script-mode callers can include this module without setting CMP0057.
+  list(FIND _allowed "${profileValue}" _index)
+  if(_index EQUAL -1)
     string(JOIN ", " _allowedStr ${_allowed})
     message(FATAL_ERROR
       "Invalid sanitizer profile '${profileValue}'. Allowed: ${_allowedStr}")
