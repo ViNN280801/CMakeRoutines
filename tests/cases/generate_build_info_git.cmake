@@ -54,7 +54,8 @@ _check_roots()
 if(GIT_EXECUTABLE)
   file(MAKE_DIRECTORY "${_dir}/source/foreign")
   file(WRITE "${_dir}/source/foreign/.git" "gitdir: ../../other/.git\n")
-  file(WRITE "${_dir}/other/.git/config" "[core]\n\tbare = false\n\tworktree = ..\n")
+  file(WRITE "${_dir}/other/.git/config"
+    "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ..\n")
   _expect_root("foreign" "- (not available)")
 endif()
 
