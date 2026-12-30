@@ -152,8 +152,7 @@ def collect_git_info(source_dir: Optional[str], *, require_root: bool = False) -
     if require_root:
         marker = Path(cwd) / ".git"
         try:
-            is_submodule = marker.is_file()
-            if not is_submodule and not marker.is_dir():
+            if not marker.is_file() and not marker.is_dir():
                 return {"available": False, "reason": "not a git repository"}
         except OSError:
             return {"available": False, "reason": "git worktree root unavailable"}
@@ -194,6 +193,9 @@ def collect_git_info(source_dir: Optional[str], *, require_root: bool = False) -
                 return {"available": False, "reason": "not the git worktree root"}
         except OSError:
             return {"available": False, "reason": "git worktree root unavailable"}
+        # Linked worktrees and submodules both use a gitfile. Only a
+        # submodule has a superproject tracking this path as a gitlink.
+        is_submodule = bool(g("rev-parse", "--show-superproject-working-tree"))
 
     branch = g("rev-parse", "--abbrev-ref", "HEAD")
     commit_hash = g("rev-parse", "HEAD")

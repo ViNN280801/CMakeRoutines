@@ -3416,11 +3416,29 @@ function(resolve_git_source_hash search_dir out_var)
     if(GIT_EXECUTABLE)
         # Git discovers the enclosing checkout from -C. A hook may have
         # exported paths for a different checkout into the build environment.
+        set(_env --unset=GIT_DIR --unset=GIT_COMMON_DIR --unset=GIT_WORK_TREE
+            --unset=GIT_INDEX_FILE --unset=GIT_OBJECT_DIRECTORY
+            --unset=GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0)
+        if(GBINFO_REQUIRE_GIT_ROOT)
+            # A gitfile can select a repository with a different core.worktree.
+            # Do not bypass Git's root check by falling back to its HEAD file.
+            list(APPEND _env --unset=GIT_SHALLOW_FILE --unset=GIT_PREFIX --unset=GIT_IMPLICIT_WORK_TREE)
+            execute_process(
+                COMMAND "${CMAKE_COMMAND}" -E env ${_env}
+                    "${GIT_EXECUTABLE}" -C "${search_dir}" ${_git_args} rev-parse --show-toplevel
+                OUTPUT_VARIABLE _root OUTPUT_STRIP_TRAILING_WHITESPACE
+                RESULT_VARIABLE _rc ERROR_QUIET ENCODING UTF-8 TIMEOUT 8)
+            if(NOT _rc EQUAL 0 OR NOT IS_DIRECTORY "${_root}")
+                return()
+            endif()
+            get_filename_component(_root "${_root}" REALPATH)
+            get_filename_component(_source "${search_dir}" REALPATH)
+            if(NOT _root STREQUAL _source)
+                return()
+            endif()
+        endif()
         execute_process(
-            COMMAND "${CMAKE_COMMAND}" -E env
-                --unset=GIT_DIR --unset=GIT_COMMON_DIR --unset=GIT_WORK_TREE
-                --unset=GIT_INDEX_FILE --unset=GIT_OBJECT_DIRECTORY
-                --unset=GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0
+            COMMAND "${CMAKE_COMMAND}" -E env ${_env}
                 "${GIT_EXECUTABLE}" -C "${search_dir}" ${_git_args} rev-parse --verify HEAD
             OUTPUT_VARIABLE _hash OUTPUT_STRIP_TRAILING_WHITESPACE
             RESULT_VARIABLE _rc ERROR_QUIET)
