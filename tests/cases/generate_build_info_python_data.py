@@ -15,6 +15,35 @@ import GenerateBuildInfo as info
 
 
 class ReportTests(unittest.TestCase):
+    def test_archive_skips_git_discovery(self):
+        with tempfile.TemporaryDirectory() as source, patch.object(
+            info.shutil, "which", return_value="git"
+        ), patch.object(subprocess, "run") as run:
+            unavailable = info.collect_git_info(source, require_root=True)
+            run.assert_not_called()
+        self.assertEqual(unavailable, {"available": False, "reason": "not a git repository"})
+
+    def test_root_check_stops_before_reading_a_different_repository(self):
+        with tempfile.TemporaryDirectory() as parent, patch.object(info.shutil, "which", return_value="git"):
+            source = Path(parent) / "child"
+            (source / ".git").mkdir(parents=True)
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                    ["git"], 0, parent)) as run:
+                unavailable = info.collect_git_info(str(source), require_root=True)
+            self.assertEqual(run.call_count, 1)
+            self.assertFalse(unavailable["available"])
+
+    def test_report_honors_both_root_requests_and_keeps_discovery_by_default(self):
+        with patch.object(info, "collect_git_info", return_value={}) as collect:
+            for option, context, expected in (
+                ({}, {}, False),
+                ({"require_git_root": True}, {}, True),
+                ({}, {"require_git_root": True}, True),
+            ):
+                with self.subTest(option=option, context=context):
+                    info.build_report(dict(context, source_dir="source"), None, None, **option)
+                    collect.assert_called_with("source", require_root=expected)
+
     def test_git_origin_excludes_user_info_and_query(self):
         def run(command, **kwargs):
             self.assertNotIn("GIT_DIR", kwargs["env"])
