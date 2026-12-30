@@ -33,6 +33,24 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertFalse(unavailable["available"])
 
+    def test_strict_gitfile_uses_superproject_to_identify_submodules(self):
+        with tempfile.TemporaryDirectory() as parent, patch.object(info.shutil, "which", return_value="git"):
+            source = Path(parent) / "linked tree"
+            source.mkdir()
+            (source / ".git").write_text("gitdir: ../repository\n", encoding="utf-8")
+            for superproject in ("", parent):
+                replies = {
+                    ("rev-parse", "--show-toplevel"): str(source),
+                    ("rev-parse", "--show-superproject-working-tree"): superproject,
+                }
+
+                def run(command, **kwargs):
+                    return subprocess.CompletedProcess(command, 0, replies.get(tuple(command[1:]), ""))
+
+                with self.subTest(superproject=superproject), patch.object(subprocess, "run", side_effect=run):
+                    git = info.collect_git_info(str(source), require_root=True)
+                    self.assertIs(git["is_submodule"], bool(superproject))
+
     def test_report_honors_both_root_requests_and_keeps_discovery_by_default(self):
         with patch.object(info, "collect_git_info", return_value={}) as collect:
             for option, context, expected in (
