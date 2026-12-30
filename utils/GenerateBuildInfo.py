@@ -132,9 +132,10 @@ def _report_origin(remote: str) -> str:
     return url._replace(netloc=host, query="", fragment="").geturl()
 
 
-def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
+def collect_git_info(source_dir: Optional[str], *, require_root: bool = False) -> Dict[str, Any]:
     """Return a dict with git repository metadata from *source_dir*.
     When *source_dir* is a submodule (.git file), uses that repo so the commit is the submodule's.
+    With require_root, reject source archives inside another checkout.
     """
     git = shutil.which("git")
     if not git:
@@ -148,9 +149,23 @@ def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
     for key in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         env.pop(key, None)
     env["GIT_OPTIONAL_LOCKS"] = "0"
-    submodule_git_dir = _submodule_git_dir(cwd)
-    if submodule_git_dir:
-        env["GIT_DIR"] = submodule_git_dir
+    if require_root:
+        marker = Path(cwd) / ".git"
+        try:
+            is_submodule = marker.is_file()
+            if not is_submodule and not marker.is_dir():
+                return {"available": False, "reason": "not a git repository"}
+        except OSError:
+            return {"available": False, "reason": "git worktree root unavailable"}
+        for key in ("GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                    "GIT_SHALLOW_FILE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE"):
+            env.pop(key, None)
+        env["GIT_DIR"] = ".git"
+    else:
+        submodule_git_dir = _submodule_git_dir(cwd)
+        is_submodule = submodule_git_dir is not None
+        if submodule_git_dir:
+            env["GIT_DIR"] = submodule_git_dir
 
     def g(*args: str) -> str:
         try:
@@ -158,6 +173,8 @@ def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
                 [git, *args],
                 capture_output=True,
                 text=True,
+                encoding="utf-8" if require_root else None,
+                errors="replace" if require_root else None,
                 timeout=8,
                 cwd=cwd,
                 env=env,
@@ -171,6 +188,12 @@ def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
     toplevel = g("rev-parse", "--show-toplevel")
     if not toplevel:
         return {"available": False, "reason": "not a git repository"}
+    if require_root:
+        try:
+            if not Path(cwd).samefile(toplevel):
+                return {"available": False, "reason": "not the git worktree root"}
+        except OSError:
+            return {"available": False, "reason": "git worktree root unavailable"}
 
     branch = g("rev-parse", "--abbrev-ref", "HEAD")
     commit_hash = g("rev-parse", "HEAD")
@@ -195,7 +218,7 @@ def collect_git_info(source_dir: Optional[str]) -> Dict[str, Any]:
 
     return {
         "available": True,
-        "is_submodule": submodule_git_dir is not None,
+        "is_submodule": is_submodule,
         "repository_root": toplevel,
         "toplevel": toplevel,
         "branch": branch or "unknown",
@@ -530,6 +553,8 @@ def build_report(
     context: Dict[str, Any],
     source_dir: Optional[str],
     binary_path: Optional[str],
+    *,
+    require_git_root: bool = False,
 ) -> Dict[str, Any]:
     """Merge CMake context with runtime-gathered data into a single report."""
 
@@ -655,7 +680,9 @@ def build_report(
         "ci": ci_info,
         "tools": collect_env_tools(),
         # -----------------------------------------------------------------
-        "git": collect_git_info(eff_source),
+        "git": collect_git_info(
+            eff_source, require_root=require_git_root or context.get("require_git_root") is True
+        ),
         "binary": collect_binary_info(eff_binary),
     }
 

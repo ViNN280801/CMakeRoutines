@@ -26,6 +26,8 @@
 #
 # Python is detected once at include-time.  The result is cached in the
 # CMake variable GBINFO_PYTHON_EXECUTABLE (empty = not found / too old).
+# Set GBINFO_REQUIRE_GIT_ROOT to ON before saving properties and generating
+# reports for a project that must never inherit a parent repository's revision.
 
 include(CMakePackageConfigHelpers)
 
@@ -284,6 +286,9 @@ function(_gbinfo_write_context_json target_name context_file)
     string(APPEND _json "  \"project_name\": \"${_j_proj_name}\",\n")
     string(APPEND _json "  \"project_version\": \"${_j_proj_ver}\",\n")
     string(APPEND _json "  \"source_dir\": \"${_j_src_dir}\",\n")
+    if(GBINFO_REQUIRE_GIT_ROOT)
+        string(APPEND _json "  \"require_git_root\": true,\n")
+    endif()
     string(APPEND _json "  \"binary_dir\": \"${_j_bin_dir}\",\n")
     string(APPEND _json "  \"install_prefix\": \"${_j_install}\",\n")
     string(APPEND _json "  \"cmake_version\": \"${_j_cmake_ver}\",\n")
@@ -3314,6 +3319,9 @@ function(_gbinfo_target_snapshot target_name out_var)
     # The POST_BUILD script includes this file. Escape every saved value,
     # including paths and linker arguments, as a literal CMake string.
     set(_snapshot "")
+    if(GBINFO_REQUIRE_GIT_ROOT)
+        string(APPEND _snapshot "set(GBINFO_REQUIRE_GIT_ROOT ON)\n")
+    endif()
     foreach(_property IN ITEMS TARGET_TYPE OUTPUT_NAME RUNTIME_OUTPUT_DIRECTORY
             LIBRARY_OUTPUT_DIRECTORY ARCHIVE_OUTPUT_DIRECTORY C_STANDARD CXX_STANDARD
             POSITION_INDEPENDENT_CODE MSVC_RUNTIME_LIBRARY CMAKE_VS_PLATFORM_TOOLSET
@@ -3395,6 +3403,15 @@ function(resolve_git_source_hash search_dir out_var)
     if(NOT IS_DIRECTORY "${search_dir}")
         return()
     endif()
+    set(_git_args)
+    if(GBINFO_REQUIRE_GIT_ROOT)
+        if(NOT EXISTS "${search_dir}/.git")
+            return()
+        endif()
+        # A gitfile also identifies a linked worktree or a submodule.
+        # Explicit selection prevents discovery above an invalid .git.
+        set(_git_args --git-dir=.git)
+    endif()
     find_program(GIT_EXECUTABLE git PATHS /usr/bin /usr/local/bin)
     if(GIT_EXECUTABLE)
         # Git discovers the enclosing checkout from -C. A hook may have
@@ -3404,7 +3421,7 @@ function(resolve_git_source_hash search_dir out_var)
                 --unset=GIT_DIR --unset=GIT_COMMON_DIR --unset=GIT_WORK_TREE
                 --unset=GIT_INDEX_FILE --unset=GIT_OBJECT_DIRECTORY
                 --unset=GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OPTIONAL_LOCKS=0
-                "${GIT_EXECUTABLE}" -C "${search_dir}" rev-parse --verify HEAD
+                "${GIT_EXECUTABLE}" -C "${search_dir}" ${_git_args} rev-parse --verify HEAD
             OUTPUT_VARIABLE _hash OUTPUT_STRIP_TRAILING_WHITESPACE
             RESULT_VARIABLE _rc ERROR_QUIET)
         if(BUILD_INFO_DEBUG)
@@ -3419,6 +3436,9 @@ function(resolve_git_source_hash search_dir out_var)
     # Stop at the nearest checkout even when its HEAD cannot be resolved.
     get_filename_component(_dir "${search_dir}" REALPATH)
     while(NOT EXISTS "${_dir}/.git")
+        if(GBINFO_REQUIRE_GIT_ROOT)
+            return()
+        endif()
         get_filename_component(_parent "${_dir}" DIRECTORY)
         if(_parent STREQUAL _dir)
             return()
