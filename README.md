@@ -565,7 +565,7 @@ Call these functions after the last change to the target, its dependencies and i
 **Features:**
 
 - Build timestamp generation
-- Git information integration
+- Git information integration. By default a project in a subdirectory can use the enclosing checkout. If the source directory must be a checkout itself, set `GBINFO_REQUIRE_GIT_ROOT` to `ON` before calling both `save_target_properties` and `generate_build_info_file`. A repository, a linked worktree and a submodule each supply their own revision. For an archive inside another checkout, the native report shows `- (not available)` and the Python report sets `git.available` to `false`. Direct Python callers can use `build_report(context, source_dir, binary_path, require_git_root=True)`.
 - Version information embedding
 - Build configuration details
 - `optimization.level` and `optimization.lto_enabled` record the project's requested profile and LTO setting. For instance, PORTABLE ignores an LTO request. `optimization.applied` reports the optimization flags of the target for each configuration. The POST_BUILD script accepts `-Dbuild_config=<config>` (`$<CONFIG>`) to report one configuration.
